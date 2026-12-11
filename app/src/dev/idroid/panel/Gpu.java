@@ -68,7 +68,8 @@ final class Gpu {
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
-            if (!installBundle(c, Device.current(c) == Device.WATCH ? WATCH_BUNDLE : BUNDLE,
+            boolean watch = Device.current(c) == Device.WATCH;
+            if (!installBundle(c, watch ? WATCH_BUNDLE : BUNDLE,
                     new File(home, "root/System/Library/Extensions/reims-graphics.bundle"))) {
                 return Collections.emptyList();  // a package without this device's bundle
             }
@@ -87,15 +88,17 @@ final class Gpu {
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
-                // The pictures are the guest's panel (--mode): the app lays the panel out by
-                // them, and the identity says what the guest was told to draw. A watch's stay the
-                // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
-                if (Device.current(c) != Device.WATCH) {
-                    int[] panel = panel(home);
-                    if (panel != null)
-                        Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
+                // In phone apps-only mode, backboardd sends the CPU-composited frames
+                // over the panel link. This GPU host has no window to present into.
+                if (!small || watch) {
+                    if (!watch) {
+                        int[] panel = panel(home);
+                        if (panel != null)
+                            Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
+                    }
+                    Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 }
-                Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
+                cmd.add(SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
