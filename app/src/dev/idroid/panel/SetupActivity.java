@@ -254,7 +254,8 @@ public final class SetupActivity extends Activity {
             }
             return;
         }
-        int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok : gpu == Gpu.Probe.APPS ? R.string.gpu_apps
+        int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok
+                : gpu == Gpu.Probe.APPS ? (Device.current(this) == Device.WATCH ? R.string.gpu_apps : R.string.gpu_phone_apps)
                 : gpu == Gpu.Probe.NO_HOST ? R.string.gpu_no_host : R.string.gpu_refused;
         item(R.string.gpu_title, getString(what), gpu == Gpu.Probe.YES || gpu == Gpu.Probe.APPS ? GREEN : AMBER);
         if (gpu != Gpu.Probe.YES && gpu != Gpu.Probe.APPS) {

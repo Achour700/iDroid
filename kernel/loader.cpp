@@ -64,6 +64,14 @@ vm::Range g_ro_ranges[kMaxRoRanges];
 int g_nro_ranges = 0;
 bool g_cache_ready = false;
 bool g_cache_overflow = false;
+bool g_cache_phone_metal = false;
+
+bool phone_metal_context() {
+  // In apps-only mode, backboardd and other excluded processes need the software
+  // QuartzCore entry points. Processes with the accelerator keep their Metal context.
+  return identity::phone() && gpu::present() &&
+         !(gpu::kept_from("backboardd") && gpu::kept_from_here());
+}
 
 template <typename T>
 T rd(const uint8_t* p) {
@@ -595,9 +603,9 @@ void map_shared_cache(const char* guest_dir) {
     map_cache_file(p, false);
   }
   closedir(d);
-  if (gpu::present()) {
-    if (identity::phone()) restore_metal_compositor(); else restore_replaced_words(host);
-  }
+  g_cache_phone_metal = phone_metal_context();
+  if (g_cache_phone_metal) restore_metal_compositor();
+  if (!identity::phone() && gpu::present()) restore_replaced_words(host);
   if (identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
@@ -642,7 +650,9 @@ void map_shared_cache(const char* guest_dir) {
 }
 
 void reset_and_map_shared_cache(const char* guest_dir) {
-  if (g_cache_ready && !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
+  // Fork/exec may change whether the new program can see the GPU.
+  if (g_cache_ready && !vm::ro_cache_dirty() && g_cache_phone_metal == phone_metal_context() &&
+      strcmp(guest_dir, g_cache_dir) == 0) {
     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
     g_nknown = 0;
     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
