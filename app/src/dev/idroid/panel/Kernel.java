@@ -83,7 +83,7 @@ final class Kernel {
             cmd.add("--guest-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
-        if (override == null && port != PanelLink.PORT) {
+        if (override == null) {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
         }
