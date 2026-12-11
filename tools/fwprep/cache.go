@@ -596,12 +596,12 @@ type Options struct {
 // installs the firmware). Elsewhere (a Mac preparing a cache for a device) they are the
 // defaults, which suit a host with every feature.
 func HostOptions() Options {
-	// The phone's build is GOOS=android, which "linux" does not match: NoPauth looks for
-	// both. Ldar is left as it was, so that this changes nothing on a phone with PAuth.
-	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
+	if runtime.GOARCH != "arm64" || (runtime.GOOS != "linux" && runtime.GOOS != "android") {
+		return Options{}
+	}
 	return Options{
-		Ldar:    runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC),
-		NoPauth: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACA),
+		Ldar:    !hostHWCap(hwcapLRCPC),
+		NoPauth: !hostHWCap(hwcapPACA),
 	}
 }
 
