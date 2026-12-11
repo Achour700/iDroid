@@ -100,9 +100,13 @@ The Android 15 reports for the Realme 11 Pro and OPPO Reno10 list Vulkan 1.3.278
 with driver 49.1.0, 512-thread compute workgroups, and no `shaderOutputLayer`.
 The driver also omits `VK_EXT_robustness2`, so metal2vulkan guards unbound texture
 accesses in the shader. Together, the two changes let these reported capabilities
-pass the apps-only check. The Android 14 report for the same Realme lists Vulkan
-1.1.177, below the Vulkan 1.3 minimum. A boot and rendering run on a Dimensity 7050
-is still pending. [Realme Android 15](https://vulkan.gpuinfo.org/displayreport.php?id=53157)
+pass the apps-only check. A Realme 11 Pro boot log confirms that SpringBoard and apps
+submit Metal work to the Mali-G68 while backboardd composites on the CPU. The phone
+now uses a 30 Hz guest heartbeat in this mode, matching the software panel link's
+frame rate. The camera service runs without the GPU in this mode because its shaders
+took long enough to compete with the interface and several pipelines were refused.
+The Android 14 report for the same Realme lists Vulkan 1.1.177, below the Vulkan 1.3
+minimum. [Realme Android 15](https://vulkan.gpuinfo.org/displayreport.php?id=53157)
 · [OPPO Android 15](https://vulkan.gpuinfo.org/displayreport.php?id=44569)
 · [Realme Android 14](https://vulkan.gpuinfo.org/displayreport.php?id=32293)
 · [Descriptor fallback](https://github.com/tiann/iDroid/pull/541)

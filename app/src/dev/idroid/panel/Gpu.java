@@ -314,16 +314,19 @@ final class Gpu {
     private static List<String> options(Context c, File home, boolean small) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
+        boolean phoneAppsOnly = small && Device.current(c) == Device.PHONE;
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
+        // The small-floor Mali driver spends a long time compiling the camera service's
+        // pipelines, several of which require features outside the runtime's support.
+        if (phoneAppsOnly || !cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // Keep the phone's software compositor at its normal refresh rate.
-        if (small && Device.current(c) == Device.PHONE) return o;
+        // Kernel.boot sets the rate for the phone's software panel link.
+        if (phoneAppsOnly) return o;
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);

@@ -95,6 +95,11 @@ final class FirmwareInstall {
         status.rate = 0;
         status.error = null;
         File home = Kernel.home(context), root = new File(home, "root"), staging = staging(context);
+        if (Kernel.hasFirmware(home)) {
+            status.done = total();
+            status.phase = Phase.DONE;
+            return true;
+        }
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
@@ -151,8 +156,12 @@ final class FirmwareInstall {
                 return false;
             }
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
-            if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
-            if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
+            if (Kernel.hasFirmware(home)) {
+                deleteTree(staging);
+            } else {
+                if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove incomplete " + root);
+                if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
+            }
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");

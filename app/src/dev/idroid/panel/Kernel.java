@@ -41,7 +41,11 @@ final class Kernel {
 
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
     static boolean hasFirmware(Context c) {
-        return new File(home(c), "root/sbin/launchd").exists();
+        return hasFirmware(home(c));
+    }
+
+    static boolean hasFirmware(File home) {
+        return new File(home, "root/sbin/launchd").exists();
     }
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
@@ -72,6 +76,10 @@ final class Kernel {
         java.util.List<String> gpu = Gpu.start(c, home);
         cmd.addAll(gpu);
         if (phone && (gpu.isEmpty() || gpu.contains("backboardd"))) {
+            // The software panel link can send 30 frames a second (hostlink.h).
+            // Match that rate so the CPU spends less time composing frames it cannot show.
+            cmd.add("--refresh");
+            cmd.add("30");
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
             // slist->end ()", push_surface, ogl-context.cpp, under
             // CA::OGL::AsynchronousNode::retain_surface), and SpringBoard starts again. It
