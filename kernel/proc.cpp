@@ -245,7 +245,7 @@ bool first_crash_report(const char* executable) {
   for (const char* c = executable; *c; ++c)
     hash = (hash ^ static_cast<uint8_t>(*c)) * 1099511628211ull;
   if (!hash) hash = 1;
-  constexpr size_t count = std::size(g->crash_reports);
+  const size_t count = std::size(g->crash_reports);
   for (size_t i = 0; i < count; ++i) {
     uint64_t* slot = &g->crash_reports[(hash + i) % count];
     uint64_t previous = __atomic_load_n(slot, __ATOMIC_RELAXED);
