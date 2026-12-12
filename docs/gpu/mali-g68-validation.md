@@ -1,10 +1,15 @@
 # Mali-G68 compositor measurements
 
-The supplied RMX3771 baseline describes Test 5 at 60 Hz. Its 38.6 ms figure is a
-median of summary medians. The 36.4 ms before-present and 4.1 ms host-draw figures
-are medians of interval averages. The raw 10:34–10:36 capture was not attached.
-Summing GPU intervals across clients does not give a busy percentage for a single
-wall-clock interval. `0x105` includes work other than pipeline compilation.
+The 10:34–10:36 RMX3771 capture is from Test 5 at 60 Hz. Across 43 summaries,
+38.6 ms is the median of the medians, with a recorded maximum of 377.4 ms.
+Before present and host draw were 36.4 ms and 4.1 ms as medians of interval
+averages. There were 1,090 calls to `0x105`, totaling 17.30 out of 19.64
+recorded host seconds. Backboardd accounted for 15.35 of those 17.30 seconds.
+The old counters do not identify their individual operation types.
+Summing GPU intervals across clients does not give a busy percentage for a
+single wall-clock interval. The trace has 11 camera breakpoints across four
+guest process IDs and 12 widget breakpoints across four extensions. It contains
+no chronod startup status and does not establish whether the ISP was usable.
 
 ## Capture on a phone
 
@@ -13,6 +18,8 @@ battery temperature the same. Install the APK over the existing installation and
 use **Display rendering → GPU compositor trial**. For the control run on this build,
 select **GPU trial refresh rate → 60 Hz**. A new small-floor trial starts at 30 Hz.
 Android may choose a physical display mode other than the guest's cadence.
+The **Frame timing diagnostics** row enables frame samples and SIGILL counters
+without ADB. Run the same screen gestures and export **Share logs** either way.
 
 Use ADB from this checkout, selecting the phone with `ANDROID_SERIAL` if needed.
 Save existing `files/ikernel.args`, `files/gpu-host.args` and

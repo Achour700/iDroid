@@ -156,9 +156,15 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.settings_gpu_compositor),
                     getString(trial ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto),
                     v -> changeGpuCompositor(!trial));
-            if (trial) row(g, getString(R.string.settings_trial_refresh),
-                    getString(R.string.settings_trial_refresh_hz, Gpu.trialRefresh(this)),
-                    v -> chooseTrialRefresh());
+            if (trial) {
+                row(g, getString(R.string.settings_trial_refresh),
+                        getString(R.string.settings_trial_refresh_hz, Gpu.trialRefresh(this)),
+                        v -> chooseTrialRefresh());
+                boolean diagnostics = Gpu.trialDiagnostics(this);
+                row(g, getString(R.string.settings_trial_diagnostics),
+                        getString(diagnostics ? R.string.settings_trial_diagnostics_on : R.string.settings_trial_diagnostics_off),
+                        v -> changeTrialDiagnostics(!diagnostics));
+            }
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -197,6 +203,20 @@ public final class SettingsActivity extends Activity {
                             .show();
                 })
                 .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void changeTrialDiagnostics(boolean enabled) {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_trial_diagnostics)
+                .setMessage(enabled ? R.string.settings_trial_diagnostics_enable : R.string.settings_trial_diagnostics_disable)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        restartGuest(() -> Kernel.changeTrialDiagnostics(getApplicationContext(), enabled)))
                 .show();
     }
 

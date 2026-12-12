@@ -147,6 +147,11 @@
     <string name="settings_trial_refresh">GPU trial refresh rate</string>
     <string name="settings_trial_refresh_hz">%1$d Hz</string>
     <string name="settings_trial_refresh_restart">Restart iOS at this refresh rate and keep the installed system and data.</string>
+    <string name="settings_trial_diagnostics">Frame timing diagnostics</string>
+    <string name="settings_trial_diagnostics_on">On</string>
+    <string name="settings_trial_diagnostics_off">Off</string>
+    <string name="settings_trial_diagnostics_enable">Restart iOS and collect frame, GPU and CPU timing in Share logs. Diagnostics add some overhead.</string>
+    <string name="settings_trial_diagnostics_disable">Restart iOS with regular logging.</string>
     <string name="settings_gpu_compositor_warning">Try composing the screen on the GPU. iOS will restart with your installed system and data. If the screen stays black, long-press ARM Guest Lab on the Android home screen, open Settings and switch this option back to Automatic display rendering.</string>
     <string name="settings_gpu_compositor_restart">Restart iOS with automatic display rendering. Your installed system and data will be kept.</string>
     <string name="settings_feedback">Report a problem</string>

@@ -54,6 +54,7 @@ final class Gpu {
     private static final String PREFS = "graphics";
     private static final String TRY_GPU_COMPOSITOR = "try-gpu-compositor";
     private static final String TRIAL_REFRESH = "trial-refresh-hz";
+    private static final String TRIAL_DIAGNOSTICS = "trial-diagnostics";
     static final int[] TRIAL_REFRESH_RATES = {30, 45, 60};
 
     static boolean tryGpuCompositor(Context c) {
@@ -73,6 +74,14 @@ final class Gpu {
 
     static void setTrialRefresh(Context c, int hz) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(TRIAL_REFRESH, hz).apply();
+    }
+
+    static boolean trialDiagnostics(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRIAL_DIAGNOSTICS, false);
+    }
+
+    static void setTrialDiagnostics(Context c, boolean enabled) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(TRIAL_DIAGNOSTICS, enabled).apply();
     }
 
     /**
@@ -117,7 +126,12 @@ final class Gpu {
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("--stats"); else cmd.addAll(flags);
+                if (flags.isEmpty()) {
+                    cmd.add("--stats");
+                    if (tryDisplay && !appsOnly && trialDiagnostics(c))
+                        Collections.addAll(cmd, "--frame-samples",
+                                "--env", "REIMS_VGPU_FIRST_USE_TIMING=1", "--env", "M2V_CACHE_TIMING=1");
+                } else cmd.addAll(flags);
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
                 if (!appsOnly || watch) {

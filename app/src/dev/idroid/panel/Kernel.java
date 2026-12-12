@@ -74,6 +74,10 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         // Hardware rendering, where the GPU's host starts.
         boolean phone = Device.current(c) == Device.PHONE;
+        if (phone && Gpu.tryGpuCompositor(c) && Gpu.trialDiagnostics(c)) {
+            cmd.add("--log");
+            cmd.add("frames,isa");
+        }
         java.util.List<String> gpu = Gpu.start(c, home);
         cmd.addAll(gpu);
         if (phone && (gpu.isEmpty() || gpu.contains("backboardd"))) {
@@ -241,6 +245,11 @@ final class Kernel {
     static synchronized void changeTrialRefresh(Context c, int hz) {
         stopForRestart(c);
         Gpu.setTrialRefresh(c, hz);
+    }
+
+    static synchronized void changeTrialDiagnostics(Context c, boolean enabled) {
+        stopForRestart(c);
+        Gpu.setTrialDiagnostics(c, enabled);
     }
 
     private static void stopForRestart(Context c) {
