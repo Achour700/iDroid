@@ -73,10 +73,6 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         // Hardware rendering, where the GPU's host starts.
         boolean phone = Device.current(c) == Device.PHONE;
-        if (phone && Gpu.reducedResolution(c)) {
-            cmd.add("--panel-size");
-            cmd.add(Gpu.REDUCED_PHONE_MODE);
-        }
         java.util.List<String> gpu = Gpu.start(c, home);
         cmd.addAll(gpu);
         if (phone && (gpu.isEmpty() || gpu.contains("backboardd"))) {
@@ -220,11 +216,6 @@ final class Kernel {
     static synchronized void changeGpuCompositor(Context c, boolean enabled) {
         stopForRestart(c);
         Gpu.setTryGpuCompositor(c, enabled);
-    }
-
-    static synchronized void changeResolution(Context c, boolean reduced) {
-        stopForRestart(c);
-        Gpu.setReducedResolution(c, reduced);
     }
 
     private static void stopForRestart(Context c) {

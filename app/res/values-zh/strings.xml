@@ -144,11 +144,6 @@
     <string name="settings_gpu_compositor_auto">自动屏幕渲染</string>
     <string name="settings_gpu_compositor_warning">尝试用 GPU 合成屏幕。iOS 会重启，并保留已安装的系统和数据。如果持续黑屏，请在 Android 桌面长按 ARM Guest Lab，打开设置，将此选项切回自动屏幕渲染。</string>
     <string name="settings_gpu_compositor_restart">使用自动屏幕渲染重启 iOS。已安装的系统和数据会保留。</string>
-    <string name="settings_display_resolution">屏幕分辨率</string>
-    <string name="settings_resolution_reduced">降低分辨率（780 × 1688）</string>
-    <string name="settings_resolution_standard">标准分辨率（1170 × 2532）</string>
-    <string name="settings_resolution_warning">以较低分辨率重启 iOS。要绘制的像素会减少，屏幕可能不那么清晰。已安装的系统和数据会保留。</string>
-    <string name="settings_resolution_restart">以标准分辨率重启 iOS。已安装的系统和数据会保留。</string>
     <string name="settings_feedback">反馈问题</string>
     <string name="settings_feedback_detail">在 GitHub 上提交：问题报告、提问或建议</string>
     <string name="settings_logs">分享日志</string>

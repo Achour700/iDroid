@@ -156,10 +156,6 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.settings_gpu_compositor),
                     getString(trial ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto),
                     v -> changeGpuCompositor(!trial));
-            boolean reduced = Gpu.reducedResolution(this);
-            row(g, getString(R.string.settings_display_resolution),
-                    getString(reduced ? R.string.settings_resolution_reduced : R.string.settings_resolution_standard),
-                    v -> changeResolution(!reduced));
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -200,20 +196,6 @@ public final class SettingsActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) ->
                         restartGuest(() -> Kernel.changeGpuCompositor(getApplicationContext(), enabled)))
-                .show();
-    }
-
-    private void changeResolution(boolean reduced) {
-        if (DownloadService.running()) {
-            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
-            return;
-        }
-        new android.app.AlertDialog.Builder(this)
-                .setTitle(reduced ? R.string.settings_resolution_reduced : R.string.settings_resolution_standard)
-                .setMessage(reduced ? R.string.settings_resolution_warning : R.string.settings_resolution_restart)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) ->
-                        restartGuest(() -> Kernel.changeResolution(getApplicationContext(), reduced)))
                 .show();
     }
 
