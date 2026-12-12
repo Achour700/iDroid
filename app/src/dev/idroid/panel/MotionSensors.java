@@ -28,12 +28,14 @@ final class MotionSensors implements SensorEventListener {
     static final int ACCELEROMETER = 1, GYRO = 2, MAGNETOMETER = 3, DEVICE_MOTION = 4, ORIENTATION = 5;
     // 200 Hz: faster needs HIGH_SAMPLING_RATE_SENSORS (Android 12), and iOS asks 100 at most.
     private static final int FASTEST_US = 5000;
+    private static final int RATE_CHANGE_SETTLE_MS = 200;
     private static final float G = SensorManager.GRAVITY_EARTH;
 
     private final SensorManager manager;
     private final PanelLink link;
     private final Sensor[] sensors = new Sensor[4];
     private final int[] micros = new int[6];  // what each is on at; 0: off
+    private final Runnable[] pendingRates = new Runnable[6];
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
 
@@ -58,16 +60,42 @@ final class MotionSensors implements SensorEventListener {
 
     /** iOS wants a sample of `sensor` every `us` microseconds; 0: none. */
     synchronized void rate(int sensor, int us) {
-        if (sensor < 1 || sensor > 5 || micros[sensor] == us) return;
+        if (sensor < 1 || sensor > 5 || us < 0) return;
+        if (pendingRates[sensor] != null) {
+            handler.removeCallbacks(pendingRates[sensor]);
+            pendingRates[sensor] = null;
+        }
+        int next = us == 0 ? 0 : sensor == ORIENTATION ? 1 : Math.max(us, FASTEST_US);
+        if (micros[sensor] == next) return;
+        if (micros[sensor] == 0 || next == 0) {
+            applyRate(sensor, next);
+            return;
+        }
+        // SensorManager does not change the rate of an already registered sensor. Keep the
+        // existing subscription while the guest negotiates a rate and apply only its final one.
+        Runnable change = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (MotionSensors.this) {
+                    if (pendingRates[sensor] != this) return;
+                    pendingRates[sensor] = null;
+                    applyRate(sensor, next);
+                }
+            }
+        };
+        pendingRates[sensor] = change;
+        handler.postDelayed(change, RATE_CHANGE_SETTLE_MS);
+    }
+
+    private void applyRate(int sensor, int us) {
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(motion);
             micros[sensor] = us;
             if (us == 0) return;
-            int at = Math.max(us, FASTEST_US);
-            manager.registerListener(motion, rotation, at, handler);
-            if (rate != null) manager.registerListener(motion, rate, at, handler);
-            if (userAcceleration != null) manager.registerListener(motion, userAcceleration, at, handler);
+            manager.registerListener(motion, rotation, us, handler);
+            if (rate != null) manager.registerListener(motion, rate, us, handler);
+            if (userAcceleration != null) manager.registerListener(motion, userAcceleration, us, handler);
         } else if (sensor == ORIENTATION) {
             if (gravity == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(orientation);
@@ -78,12 +106,14 @@ final class MotionSensors implements SensorEventListener {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
             micros[sensor] = us;
-            if (us != 0) manager.registerListener(this, sensors[sensor], Math.max(us, FASTEST_US), handler);
+            if (us != 0) manager.registerListener(this, sensors[sensor], us, handler);
         }
     }
 
     /** All off: the link is gone (a new one says again what it wants). */
     synchronized void off() {
+        for (Runnable pending : pendingRates) if (pending != null) handler.removeCallbacks(pending);
+        java.util.Arrays.fill(pendingRates, null);
         manager.unregisterListener(this);
         manager.unregisterListener(motion);
         manager.unregisterListener(orientation);
