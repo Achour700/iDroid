@@ -38,6 +38,8 @@
 #include "vm.h"
 
 namespace idroid::iokit {
+
+bool g_pin_swaps = false;
 namespace {
 
 // Whether this process has met `key` before: for a diagnostic that says the same thing each
@@ -1166,6 +1168,7 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
 }
 
 void* show_swaps(void*) {
+  if (g_pin_swaps) logf("render CPU placement: swap result=%d", pin_to_performance_cpus());
   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
   bool settle = false;
   for (;;) {

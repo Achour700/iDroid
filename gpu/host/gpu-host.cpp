@@ -208,6 +208,8 @@ constexpr uint32_t kRecordMagic = 0x56444749;
 bool g_verbose = false;
 bool g_stats = false;  // timing counters, without copying and decoding submitted command buffers
 bool g_frame_samples = false;
+bool g_narrow_frame_hint = false;
+bool g_pin_render_threads = false;
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
@@ -797,6 +799,8 @@ class Host {
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
   void service_loop() {
+    if (g_pin_render_threads)
+      say("render CPU placement: completion-service result=%d", idroid::pin_to_performance_cpus());
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t serviced = 0;
     std::chrono::steady_clock::time_point sampled_at;
@@ -2836,6 +2840,14 @@ class Host {
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
     }
+    if (g_pin_render_threads) {
+      static thread_local const int pinned = idroid::pin_to_performance_cpus();
+      static thread_local bool reported = false;
+      if (!reported) {
+        reported = true;
+        say("render CPU placement: present tid=%d result=%d", gettid(), pinned);
+      }
+    }
     const auto now_ns = [] {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -3042,7 +3054,7 @@ class Host {
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  FrameHint frame_hint_{say, g_narrow_frame_hint};  // the host's half of a frame, for ADPF
   std::atomic<uint64_t> sampled_present_second_{0};
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
@@ -3132,7 +3144,7 @@ static bool use_driver(const char* dir) {
 
 int main(int argc, char** argv) {
   const bool checkpoint = argc == 3 && !strcmp(argv[1], "--checkpoint-cache");
-  exit_on_sigterm();
+  if (!checkpoint) exit_on_sigterm();
   int arg = checkpoint ? 2 : 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
@@ -3146,6 +3158,10 @@ int main(int argc, char** argv) {
       g_stats = true;
     } else if (!strcmp(argv[arg], "--frame-samples")) {
       g_frame_samples = true;
+    } else if (!strcmp(argv[arg], "--narrow-frame-hint")) {
+      g_narrow_frame_hint = true;
+    } else if (!strcmp(argv[arg], "--pin-render-threads")) {
+      g_pin_render_threads = true;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
     } else if (!strcmp(argv[arg], "--require-display")) {
@@ -3191,6 +3207,8 @@ int main(int argc, char** argv) {
             "  --stats          report CPU call and GPU completion timings without decoding submitted commands\n"
             "  --checkpoint-cache SOCKET  request a checkpoint from the running host and exit\n"
             "  --frame-samples  report each swap's two measured stages and sample render thread placement\n"
+            "  --narrow-frame-hint  retry rejected performance hint sessions with fewer threads\n"
+            "  --pin-render-threads  try the highest-capacity CPUs for present and completion\n"
             "  -v               --stats, with verbose logs and the draw counts of submitted commands\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"

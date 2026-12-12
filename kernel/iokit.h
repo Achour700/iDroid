@@ -8,6 +8,8 @@
 
 namespace idroid::iokit {
 
+extern bool g_pin_swaps;
+
 // Allocates the shared input queue before guest processes fork.
 void init_input();
 

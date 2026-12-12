@@ -39,15 +39,18 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <thread>
 #include <vector>
 
 class FrameHint {
  public:
   // `say` writes a line of the host's log.
-  explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) {}
+  explicit FrameHint(void (*say)(const char* fmt, ...), bool narrow = false) : say_(say), narrow_(narrow) {}
 
   ~FrameHint() {
     {
@@ -66,7 +69,8 @@ class FrameHint {
       return;
     std::lock_guard<std::mutex> hold(lock_);
     pending_ = Sample{static_cast<int64_t>(present_ns - queued_ns),
-                      static_cast<int64_t>(drawn_ns - present_ns), static_cast<int64_t>(period_ns)};
+                      static_cast<int64_t>(drawn_ns - present_ns), static_cast<int64_t>(period_ns),
+                      narrow_ ? static_cast<int32_t>(syscall(SYS_gettid)) : 0};
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     changed_.notify_one();
   }
@@ -76,6 +80,7 @@ class FrameHint {
     int64_t before_present_ns;
     int64_t draw_ns;
     int64_t period_ns;
+    int32_t present_tid;
   };
 
   using GetManager = void* (*)();
@@ -107,7 +112,8 @@ class FrameHint {
         pending_.reset();
       }
       const int64_t now = now_ns();
-      if (use_hints && now - threads_at_ >= kSecondNs) update_threads(now, self, sample.period_ns);
+      if (use_hints && now - threads_at_ >= (refused_ ? 10 : 1) * kSecondNs)
+        update_threads(now, self, sample.present_tid, sample.period_ns);
       if (session_) {
         if (sample.period_ns != target_ns_ && update_target_(session_, sample.period_ns) == 0)
           target_ns_ = sample.period_ns;
@@ -123,6 +129,8 @@ class FrameHint {
     void* lib = dlopen("libandroid.so", RTLD_NOW);
     if (!lib) return false;
     auto get_manager = reinterpret_cast<GetManager>(dlsym(lib, "APerformanceHint_getManager"));
+    auto api_level = reinterpret_cast<int (*)()>(dlsym(lib, "android_get_device_api_level"));
+    if (api_level) sdk_ = api_level();
     create_ = reinterpret_cast<CreateSession>(dlsym(lib, "APerformanceHint_createSession"));
     update_target_ = reinterpret_cast<UpdateTarget>(dlsym(lib, "APerformanceHint_updateTargetWorkDuration"));
     report_ = reinterpret_cast<ReportActual>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
@@ -135,6 +143,38 @@ class FrameHint {
     manager_ = get_manager();
     if (!manager_) say_("the frame hint: no performance hint manager");
     return manager_ != nullptr;
+  }
+
+  // /proc stat's comm field may contain spaces and parentheses. The tokens after its final
+  // ')' start at field 3. User and system CPU time are fields 14 and 15.
+  static std::optional<uint64_t> cpu_ticks(int32_t tid) {
+    std::ifstream file("/proc/self/task/" + std::to_string(tid) + "/stat");
+    std::string line;
+    if (!std::getline(file, line)) return std::nullopt;
+    const auto end = line.rfind(')');
+    if (end == std::string::npos) return std::nullopt;
+    std::istringstream fields(line.substr(end + 1));
+    std::string field;
+    for (int i = 3; i < 14; ++i) fields >> field;
+    uint64_t user, system;
+    if (!(fields >> user >> system)) return std::nullopt;
+    return user + system;
+  }
+
+  void rank_threads(std::vector<int32_t>& tids, int32_t present) {
+    std::map<int32_t, uint64_t> current, delta;
+    for (int32_t tid : tids) {
+      if (auto ticks = cpu_ticks(tid)) current[tid] = *ticks;
+      auto last = ticks_.find(tid);
+      const auto now = current.find(tid);
+      delta[tid] = last != ticks_.end() && now != current.end() && now->second >= last->second
+          ? now->second - last->second : 0;
+    }
+    ticks_ = std::move(current);
+    std::stable_sort(tids.begin(), tids.end(), [&](int32_t a, int32_t b) {
+      if (a == present || b == present) return a == present && b != present;
+      return delta.at(a) > delta.at(b);
+    });
   }
 
   // This process's threads, in order.
@@ -151,22 +191,43 @@ class FrameHint {
 
   // The session of this process's threads as they are now, made or changed where they differ
   // from its own.
-  void update_threads(int64_t now, int32_t self, int64_t period_ns) {
+  void update_threads(int64_t now, int32_t self, int32_t present, int64_t period_ns) {
     threads_at_ = now;
     std::vector<int32_t> tids = threads();
     tids.erase(std::remove(tids.begin(), tids.end(), self), tids.end());
-    if (tids.empty() || tids == tids_) return;
-    if (session_ && set_threads_ && set_threads_(session_, tids.data(), tids.size()) == 0) {
-      tids_ = std::move(tids);
-      return;
+    if (tids.empty()) return;
+    if (narrow_) rank_threads(tids, present);
+    const size_t initial = std::min(tids.size(), accepted_limit_ ? accepted_limit_ : tids.size());
+    size_t previous = 0;
+    for (size_t count : {initial, size_t{16}, size_t{8}, size_t{4}, size_t{1}}) {
+      if (count > initial || count == previous) continue;
+      if (previous && !narrow_) break;
+      previous = count;
+      std::vector<int32_t> chosen(tids.begin(), tids.begin() + count);
+      std::sort(chosen.begin(), chosen.end());
+      if (session_ && chosen == tids_) return;
+      if (session_ && set_threads_ && set_threads_(session_, chosen.data(), count) == 0) {
+        tids_ = std::move(chosen);
+        return;
+      }
+      if (session_) close_(session_);
+      session_ = create_(manager_, chosen.data(), count, period_ns);
+      if (session_) {
+        if (count < initial) accepted_limit_ = count;
+        if (tids_.empty() || tids_.size() != count)
+          say_("the frame hint: session active for %zu threads", count);
+        tids_ = std::move(chosen);
+        target_ns_ = period_ns;
+        refused_ = false;
+        return;
+      }
+      if (!refused_)
+        say_("the frame hint: the session of %zu threads was refused (manager available, sdk=%d uid=%u)",
+             count, sdk_, static_cast<unsigned>(getuid()));
     }
-    if (session_) close_(session_);
-    session_ = create_(manager_, tids.data(), tids.size(), period_ns);
-    if (!session_ && !refused_) say_("the frame hint: the session of %zu threads was refused", tids.size());
-    if (session_ && tids_.empty()) say_("the frame hint: session active for %zu threads", tids.size());
-    refused_ = !session_;
-    target_ns_ = session_ ? period_ns : 0;
-    tids_ = session_ ? std::move(tids) : std::vector<int32_t>();
+    refused_ = true;
+    target_ns_ = 0;
+    tids_.clear();
   }
 
   // Sample both sides of kPresent even if the device's hint service is unavailable.
@@ -195,6 +256,7 @@ class FrameHint {
   }
 
   void (*say_)(const char* fmt, ...);
+  const bool narrow_;
   std::mutex lock_;  // protects pending_ and stopping_
   std::condition_variable changed_;
   std::optional<Sample> pending_;
@@ -203,6 +265,9 @@ class FrameHint {
 
   // Only the worker touches the session and the sample summaries.
   bool refused_ = false;
+  int sdk_ = 0;
+  size_t accepted_limit_ = 0;
+  std::map<int32_t, uint64_t> ticks_;
   void* manager_ = nullptr;
   void* session_ = nullptr;
   CreateSession create_ = nullptr;
