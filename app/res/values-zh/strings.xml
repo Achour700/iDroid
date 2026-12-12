@@ -142,6 +142,9 @@
     <string name="settings_gpu_compositor">屏幕渲染</string>
     <string name="settings_gpu_compositor_trial">试用 GPU 合成</string>
     <string name="settings_gpu_compositor_auto">自动屏幕渲染</string>
+    <string name="settings_trial_refresh">GPU 试用刷新率</string>
+    <string name="settings_trial_refresh_hz">%1$d Hz</string>
+    <string name="settings_trial_refresh_restart">以此刷新率重启 iOS，并保留已安装的系统和数据。</string>
     <string name="settings_gpu_compositor_warning">尝试用 GPU 合成屏幕。iOS 会重启，并保留已安装的系统和数据。如果持续黑屏，请在 Android 桌面长按 ARM Guest Lab，打开设置，将此选项切回自动屏幕渲染。</string>
     <string name="settings_gpu_compositor_restart">使用自动屏幕渲染重启 iOS。已安装的系统和数据会保留。</string>
     <string name="settings_feedback">反馈问题</string>

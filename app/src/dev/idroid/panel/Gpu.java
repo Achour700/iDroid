@@ -53,6 +53,8 @@ final class Gpu {
     private static final String DRIVER = "gpu-driver";
     private static final String PREFS = "graphics";
     private static final String TRY_GPU_COMPOSITOR = "try-gpu-compositor";
+    private static final String TRIAL_REFRESH = "trial-refresh-hz";
+    static final int[] TRIAL_REFRESH_RATES = {30, 45, 60};
 
     static boolean tryGpuCompositor(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRY_GPU_COMPOSITOR, false);
@@ -61,6 +63,16 @@ final class Gpu {
     static void setTryGpuCompositor(Context c, boolean enabled) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(TRY_GPU_COMPOSITOR, enabled).apply();
+    }
+
+    static int trialRefresh(Context c) {
+        int hz = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(TRIAL_REFRESH, 30);
+        for (int rate : TRIAL_REFRESH_RATES) if (rate == hz) return hz;
+        return 30;
+    }
+
+    static void setTrialRefresh(Context c, int hz) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(TRIAL_REFRESH, hz).apply();
     }
 
     /**
@@ -123,6 +135,7 @@ final class Gpu {
                             + (displayTrial ? ", GPU display trial" : appsOnly ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
                     List<String> o = options(c, home, small);
+                    if (displayTrial) Collections.addAll(o, "--refresh", String.valueOf(trialRefresh(c)));
                     if (appsOnly) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
@@ -357,8 +370,8 @@ final class Gpu {
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // On the small floor, the display trial uses the default 60 Hz. For apps-only
-        // mode Kernel.boot sets the software panel link to 30 Hz.
+        // The small floor sets its rate at the call site for the display trial, or at
+        // Kernel.boot for the CPU-composited panel link.
         if (smallPhone) return o;
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;

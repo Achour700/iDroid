@@ -156,6 +156,9 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.settings_gpu_compositor),
                     getString(trial ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto),
                     v -> changeGpuCompositor(!trial));
+            if (trial) row(g, getString(R.string.settings_trial_refresh),
+                    getString(R.string.settings_trial_refresh_hz, Gpu.trialRefresh(this)),
+                    v -> chooseTrialRefresh());
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -164,6 +167,37 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    private void chooseTrialRefresh() {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        int current = Gpu.trialRefresh(this);
+        int[] rates = Gpu.TRIAL_REFRESH_RATES;
+        String[] labels = new String[rates.length];
+        int selected = 0;
+        for (int i = 0; i < rates.length; ++i) {
+            labels[i] = getString(R.string.settings_trial_refresh_hz, rates[i]);
+            if (rates[i] == current) selected = i;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_trial_refresh)
+                .setSingleChoiceItems(labels, selected, (dialog, index) -> {
+                    dialog.dismiss();
+                    int hz = rates[index];
+                    if (hz == current) return;
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle(getString(R.string.settings_trial_refresh_hz, hz))
+                            .setMessage(R.string.settings_trial_refresh_restart)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(android.R.string.ok, (confirm, which) ->
+                                    restartGuest(() -> Kernel.changeTrialRefresh(getApplicationContext(), hz)))
+                            .show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     /**

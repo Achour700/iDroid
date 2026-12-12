@@ -238,6 +238,11 @@ final class Kernel {
         Gpu.setTryGpuCompositor(c, enabled);
     }
 
+    static synchronized void changeTrialRefresh(Context c, int hz) {
+        stopForRestart(c);
+        Gpu.setTrialRefresh(c, hz);
+    }
+
     private static void stopForRestart(Context c) {
         if (process == null) panelPort = savedPort(c);
         killAll();

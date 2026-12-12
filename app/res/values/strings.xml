@@ -144,6 +144,9 @@
     <string name="settings_gpu_compositor">Display rendering</string>
     <string name="settings_gpu_compositor_trial">GPU compositor trial</string>
     <string name="settings_gpu_compositor_auto">Automatic display rendering</string>
+    <string name="settings_trial_refresh">GPU trial refresh rate</string>
+    <string name="settings_trial_refresh_hz">%1$d Hz</string>
+    <string name="settings_trial_refresh_restart">Restart iOS at this refresh rate and keep the installed system and data.</string>
     <string name="settings_gpu_compositor_warning">Try composing the screen on the GPU. iOS will restart with your installed system and data. If the screen stays black, long-press ARM Guest Lab on the Android home screen, open Settings and switch this option back to Automatic display rendering.</string>
     <string name="settings_gpu_compositor_restart">Restart iOS with automatic display rendering. Your installed system and data will be kept.</string>
     <string name="settings_feedback">Report a problem</string>
