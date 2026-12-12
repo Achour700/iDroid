@@ -3289,7 +3289,10 @@ int main(int argc, char** argv) {
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {
         if (sig == SIGUSR2) threads::dump_all();
-        else host.dump();
+        else {
+          host.dump();
+          rvg_write_counts();
+        }
       }
   }).detach();
   say("listening on %s", path);
