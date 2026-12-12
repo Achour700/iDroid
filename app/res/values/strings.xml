@@ -146,6 +146,11 @@
     <string name="settings_gpu_compositor_auto">Automatic display rendering</string>
     <string name="settings_gpu_compositor_warning">Try composing the screen on the GPU. iOS will restart with your installed system and data. If the screen stays black, long-press ARM Guest Lab on the Android home screen, open Settings and switch this option back to Automatic display rendering.</string>
     <string name="settings_gpu_compositor_restart">Restart iOS with automatic display rendering. Your installed system and data will be kept.</string>
+    <string name="settings_display_resolution">Display resolution</string>
+    <string name="settings_resolution_reduced">Reduced (780 × 1688)</string>
+    <string name="settings_resolution_standard">Standard (1170 × 2532)</string>
+    <string name="settings_resolution_warning">Restart iOS at a lower resolution. This reduces the number of pixels drawn and can make the screen less sharp. Your installed system and data will be kept.</string>
+    <string name="settings_resolution_restart">Restart iOS at the standard resolution. Your installed system and data will be kept.</string>
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
     <string name="settings_logs">Share logs</string>

@@ -53,6 +53,8 @@ final class Gpu {
     private static final String DRIVER = "gpu-driver";
     private static final String PREFS = "graphics";
     private static final String TRY_GPU_COMPOSITOR = "try-gpu-compositor";
+    private static final String REDUCED_RESOLUTION = "reduced-resolution";
+    static final String REDUCED_PHONE_MODE = "780x1688";
 
     static boolean tryGpuCompositor(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRY_GPU_COMPOSITOR, false);
@@ -61,6 +63,15 @@ final class Gpu {
     static void setTryGpuCompositor(Context c, boolean enabled) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(TRY_GPU_COMPOSITOR, enabled).apply();
+    }
+
+    static boolean reducedResolution(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(REDUCED_RESOLUTION, false);
+    }
+
+    static void setReducedResolution(Context c, boolean enabled) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(REDUCED_RESOLUTION, enabled).apply();
     }
 
     /**
@@ -87,6 +98,7 @@ final class Gpu {
             }
             log.delete();
             boolean tryDisplay = !watch && tryGpuCompositor(c);
+            String mode = watch ? null : panelMode(c, home);
             boolean stuck = false;
             for (int pass = 0; pass < (tryDisplay ? 3 : 2) && !stuck; pass++)
             for (boolean turnip : drivers(c, home)) {
@@ -106,11 +118,7 @@ final class Gpu {
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
                 if (!appsOnly || watch) {
-                    if (!watch) {
-                        int[] panel = panel(home);
-                        if (panel != null)
-                            Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
-                    }
+                    if (mode != null) Collections.addAll(cmd, "--mode", mode);
                     Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 }
                 if (displayTrial) cmd.add("--require-display");
@@ -282,10 +290,11 @@ final class Gpu {
     }
 
     /**
-     * The panel the guest draws, from the identity the firmware's preparation wrote
-     * (kernel/identity.cpp), or null where there is none or it is the default's.
+     * The panel the guest draws, using the boot override or the firmware's identity.
+     * Null leaves the host at the default phone size.
      */
-    private static int[] panel(File home) {
+    private static String panelMode(Context c, File home) {
+        if (reducedResolution(c)) return REDUCED_PHONE_MODE;
         int w = 0, h = 0;
         for (String line : Kernel.lines(new File(home, "root/System/Library/Caches/idroid/identity"))) {
             try {
@@ -295,7 +304,7 @@ final class Gpu {
                 return null;
             }
         }
-        return w > 0 && h > 0 ? new int[]{w, h} : null;
+        return w > 0 && h > 0 ? w + "x" + h : null;
     }
 
     /** The probe's own log, kept short enough to read and paste from the setup screen. */

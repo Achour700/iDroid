@@ -23,6 +23,8 @@ struct Identity {
 
 // Read once a process, from the root set at start.
 const Identity& get();
+// Override the framebuffer size for this boot after the root is selected.
+void set_panel_size(uint32_t width, uint32_t height);
 // Whether the root is a phone's (the firmware iDroid was made for).
 bool phone();
 

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +62,16 @@ const Identity& get() {
     g_id.panel_width = phone.panel_width, g_id.panel_height = phone.panel_height, g_id.panel_ppi = phone.panel_ppi;
   }
   return g_id;
+}
+
+void set_panel_size(uint32_t width, uint32_t height) {
+  get();
+  // Keep the panel's physical width when there are fewer pixels per inch.
+  const uint64_t ppi =
+      (static_cast<uint64_t>(g_id.panel_ppi) * width + g_id.panel_width / 2) / g_id.panel_width;
+  g_id.panel_ppi = static_cast<uint32_t>(std::clamp<uint64_t>(ppi, 1, UINT32_MAX));
+  g_id.panel_width = width;
+  g_id.panel_height = height;
 }
 
 bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }

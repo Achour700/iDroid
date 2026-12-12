@@ -125,11 +125,16 @@ adb shell uname -r
 On a phone with an installed guest, **Settings → Display rendering → GPU compositor
 trial** restarts iOS and tries the small floor with the display relay and
 `backboardd` on the GPU. A host whose relay or Vulkan device fails to start falls
-back to the apps-only mode. This trial still needs a device run to verify
-`backboardd`'s shaders and presentation. To undo the setting from a blank guest
+back to the apps-only mode. A Realme 11 Pro run confirmed GPU draws from
+`backboardd` and frames received by the display relay. To undo the setting from a blank guest
 screen, long-press the Android launcher icon and choose **Settings → Display
 rendering → Automatic display rendering**. Both choices reuse the installed
 firmware and Data volume.
+
+**Settings → Display resolution → Reduced (780 × 1688)** restarts the phone guest
+at two thirds of the standard width and height in either rendering mode. The
+screen is less sharp, but there are 56% fewer pixels per frame. Switching back
+to **Standard (1170 × 2532)** restores the original size at the next boot.
 
 Guest ARM64 code runs directly on the CPU. During firmware preparation, Android
 devices without RCpc now get the existing `LDAPR`-to-`LDAR` rewrite in the shared
