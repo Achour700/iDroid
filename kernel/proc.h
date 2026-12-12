@@ -20,6 +20,8 @@ enum class IsaTrap { Cntfrq, Cntpct, Cntvct, Fjcvtzs, Pacga, Ldraa, AddressPac, 
 // In the SIGILL handler: relaxed, lock-free counters only. Reporting runs on a host thread.
 void note_isa_trap(IsaTrap trap);
 void start_isa_stats();
+// Claim one detailed crash report per executable for this boot.
+bool first_crash_report(const char* executable);
 
 // A kernel object shared by every process, created in the first one (names are fixed in
 // proc.cpp: "personas").

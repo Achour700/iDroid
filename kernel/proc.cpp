@@ -90,6 +90,7 @@ struct Table {
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
   uint64_t isa_totals[kIsaKinds];
+  uint64_t crash_reports[1024];
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
@@ -237,6 +238,23 @@ void init_first(int32_t pid) {
 }
 
 int32_t self_pid() { return self().pid; }
+
+bool first_crash_report(const char* executable) {
+  if (!g || !*executable) return true;
+  uint64_t hash = 14695981039346656037ull;
+  for (const char* c = executable; *c; ++c)
+    hash = (hash ^ static_cast<uint8_t>(*c)) * 1099511628211ull;
+  if (!hash) hash = 1;
+  constexpr size_t count = std::size(g->crash_reports);
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t* slot = &g->crash_reports[(hash + i) % count];
+    uint64_t previous = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (!previous && __atomic_compare_exchange_n(slot, &previous, hash, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+      return true;
+    if (previous == hash) return false;
+  }
+  return true;  // A full table does not hide a new crash.
+}
 
 void note_isa_trap(IsaTrap trap) {
   __atomic_fetch_add(&g->isa_totals[static_cast<size_t>(trap)], 1, __ATOMIC_RELAXED);
