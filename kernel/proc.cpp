@@ -99,6 +99,18 @@ int g_self = 0;  // slot (== task) of this process
 
 Proc& self() { return g->procs[g_self]; }
 
+// These service starts and exits are enough to correlate the reported widget and camera
+// failures without enabling the syscall trace for every process.
+void note_guest_service(const char* event, int status) {
+  if (!log_on(Log::kIsa)) return;
+  const char* name = self().comm;
+  if (strcmp(name, "chronod") && strcmp(name, "cameracaptured")) return;
+  struct timespec timestamp;
+  clock_gettime(CLOCK_MONOTONIC, &timestamp);
+  logf("guest service: %s %s pid=%d status=%d at=%lld.%03ld",
+       name, event, self().pid, status, static_cast<long long>(timestamp.tv_sec), timestamp.tv_nsec / 1000000);
+}
+
 // p_comm as XNU sets it at exec: the last component of the full path, before `path` may
 // cut it off.
 void set_comm(Proc& p, const char* full_path) {
@@ -390,6 +402,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
 
   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", path_buf, (unsigned long long)dyld.entry,
        (unsigned long long)sp);
+  note_guest_service("start", 0);
   threads::GuestRegs r{};
   r.pc = dyld.entry;
   r.sp = sp;
@@ -398,6 +411,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
 
 void on_exit(int status) {
   if (!g) return;
+  note_guest_service("exit", status);
   if (self().pid == 1 || log_on(Log::kLoad))
     logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
   {
