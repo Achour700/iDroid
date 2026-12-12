@@ -524,6 +524,16 @@ class Host {
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
+        case gpulink::kCacheCheckpoint: {
+          ucred peer{};
+          socklen_t len = sizeof peer;
+          if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
+            rp.result = kIOReturnBadArgument;
+          } else {
+            rp.result = rvg_request_pipeline_cache_checkpoint() ? kIOReturnSuccess : kIOReturnUnsupported;
+          }
+          break;
+        }
         case gpulink::kEventExport:
         case gpulink::kEventImport:
         case gpulink::kMethod:
@@ -3121,8 +3131,9 @@ static bool use_driver(const char* dir) {
 }
 
 int main(int argc, char** argv) {
+  const bool checkpoint = argc == 3 && !strcmp(argv[1], "--checkpoint-cache");
   exit_on_sigterm();
-  int arg = 1;
+  int arg = checkpoint ? 2 : 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
   bool require_display = false;
@@ -3178,6 +3189,7 @@ int main(int argc, char** argv) {
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
             "  --stats          report CPU call and GPU completion timings without decoding submitted commands\n"
+            "  --checkpoint-cache SOCKET  request a checkpoint from the running host and exit\n"
             "  --frame-samples  report each swap's two measured stages and sample render thread placement\n"
             "  -v               --stats, with verbose logs and the draw counts of submitted commands\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
@@ -3214,7 +3226,23 @@ int main(int argc, char** argv) {
   socklen_t addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len);
   if (path[0] == '@')
     addr.sun_path[0] = 0;
-  else
+  if (checkpoint) {
+    const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 1;
+    const timeval timeout{1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    gpulink::Request request{};
+    request.magic = gpulink::kMagic;
+    request.op = gpulink::kCacheCheckpoint;
+    gpulink::Reply reply{};
+    const bool accepted = connect(fd, reinterpret_cast<sockaddr*>(&addr), addr_len) == 0 &&
+        send(fd, &request, sizeof request, MSG_NOSIGNAL) == sizeof request &&
+        recv(fd, &reply, sizeof reply, 0) == sizeof reply && reply.result == 0;
+    close(fd);
+    return accepted ? 0 : 1;
+  }
+  if (path[0] != '@')
     unlink(path);
   int listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
   if (listener < 0 || bind(listener, reinterpret_cast<sockaddr*>(&addr), addr_len) != 0 ||

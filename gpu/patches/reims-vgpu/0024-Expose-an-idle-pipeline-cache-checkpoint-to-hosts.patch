@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:13:47 +0100
+Subject: [PATCH] Expose an idle pipeline cache checkpoint to hosts
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h          |  3 +++
+ crates/reims-vgpu-c/src/graphics.rs               | 15 +++++++++++++++
+ crates/reims-vgpu-vulkan/src/rt_platform.rs       |  7 +++++++
+ .../reims-vgpu-vulkan/src/rt_platform/device.rs   |  7 +++++++
+ 4 files changed, 32 insertions(+)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 49d10aebf6ae6a4f515e543df62e931aa7bab466..360312267f960e1fe7c10b37e0783dda84b60f0d 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -902,6 +902,9 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
+ // back: never.
+ void rvg_write_counts(void);
+ 
++/* Requests an idle pipeline cache checkpoint without waiting for it. */
++bool rvg_request_pipeline_cache_checkpoint(void);
++
+ // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
+ // its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
+ // host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index cfb172d95221b6f8500b6a9088d5f3c03afab292..6f08f1595d964853c5c2752ac33babc81860537d 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -938,6 +938,21 @@ pub extern "C" fn rvg_write_counts() {
+     })
+ }
+ 
++/// Requests an idle pipeline cache checkpoint without waiting for it.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_request_pipeline_cache_checkpoint() -> bool {
++    ffi::export(|| {
++        #[cfg(not(test))]
++        {
++            <Plat as reims_vgpu::ApiPlatform>::process().request_pipeline_cache_checkpoint()
++        }
++        #[cfg(test)]
++        {
++            false
++        }
++    })
++}
++
+ /// The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
+ /// its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
+ /// host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+index a83f7298190bf72530b215ccd0dee39c4ea9d517..19d13fae40d304cdd2ef164ed8e8bc7bc127059a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+@@ -305,6 +305,13 @@ impl RtPlatform {
+         self.device_at("MTLCreateSystemDefaultDevice")
+     }
+ 
++    /// Ask an existing device to checkpoint its pipeline cache. Never opens a device.
++    pub fn request_pipeline_cache_checkpoint(&self) -> bool {
++        self.device.lock().as_ref().is_some_and(|device| {
++            device.as_ref().is_ok_and(|device| device.request_pipeline_cache_checkpoint())
++        })
++    }
++
+     /// The device, made at the first ask after the platform's start or a let-go, from `sel`
+     /// (the type's docs).
+     fn device_at(&self, sel: &'static str) -> Option<RtObj<RtDevice>> {
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index e8527d4255754c04a9851f7b389232973e5dafde..5dae066d8b0975b73ad49a653586b8065844d91c 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1379,6 +1379,13 @@ pub struct RtDevice {
+     stage_fills: Arc<StageFills<StageKey>>,
+ }
+ 
++impl RtDevice {
++    /// Ask the live runtime to save its cache without stopping the device.
++    pub fn request_pipeline_cache_checkpoint(&self) -> bool {
++        self.rt.request_pipeline_cache_checkpoint()
++    }
++}
++
+ /// Where a device's GPU lies on the host, as Vulkan answers it, which the host's video opens its
+ /// APIs at: CUDA by the PCI address, VA-API on the render node, and on Windows on the DXGI adapter
+ /// of the LUID.

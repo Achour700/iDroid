@@ -433,6 +433,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        Gpu.checkpointCache(this);
         if (camera != null) { camera.close(); camera = null; }
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);

@@ -82,6 +82,8 @@ enum Op : uint32_t {
   // The surface in[0] is gone from every process: returns once no block names its pages, so
   // they may be another surface's. kIOReturnTimeout where one still does. Of no client.
   kSurfaceGone = 14,
+  // Ask the already-running host to checkpoint its pipeline cache on the next idle look.
+  kCacheCheckpoint = 15,
 };
 
 struct Request {

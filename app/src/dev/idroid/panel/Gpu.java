@@ -262,6 +262,22 @@ final class Gpu {
         return b.start();
     }
 
+    static void checkpointCache(Context c) {
+        File home = Kernel.home(c);
+        File host = new File(c.getApplicationInfo().nativeLibraryDir, HOST);
+        new Thread(() -> {
+            if (!Kernel.lines(new File(home, "gpu-host.args")).contains("M2V_IDLE_CACHE_CHECKPOINTS=1"))
+                return;
+            try {
+                new ProcessBuilder(host.getPath(), "--checkpoint-cache", SOCKET).start().waitFor();
+            } catch (IOException e) {
+                Log.d(TAG, "cache checkpoint request unavailable", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "gpu-cache-checkpoint").start();
+    }
+
     /**
      * Whether the host listens on `socket` within 15 s, once it has its device, and is still
      * running then. A host that ends, even after saying it listens, or a driver the library
