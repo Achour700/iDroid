@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Mali-G68 compositor measurements
 
 The 10:34–10:36 RMX3771 capture is from Test 5 at 60 Hz. Across 43 summaries,
