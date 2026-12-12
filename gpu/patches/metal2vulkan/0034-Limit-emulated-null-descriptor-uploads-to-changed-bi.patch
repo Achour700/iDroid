@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 13:18:22 +0100
+Subject: [PATCH] Limit emulated null descriptor uploads to changed binding
+ classes
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/metal2vulkan-runtime/src/arrays.rs     | 55 +++++++++++++------
+ crates/metal2vulkan-runtime/src/submit.rs     | 30 ++++++++--
+ .../metal2vulkan-runtime/src/tests/arrays.rs  | 31 +++++++++--
+ 3 files changed, 88 insertions(+), 28 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
+index 88e862d7c883b81875d712f5ef45162be4ee185c..b1376b56c0eb3c8a2bbc24b3a98734db44a5c889 100644
+--- a/crates/metal2vulkan-runtime/src/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/arrays.rs
+@@ -341,16 +341,28 @@ impl Grants {
+ /// Byte size of the set-1 binding-7 live-slot occupancy bitset buffer (64 KiB).
+ const OCCUPANCY_BYTES: u64 = (OCCUPANCY_WORDS as u64) * 4;
+ 
++const OCCUPANCY_BASES: [u32; 5] = [
++    OCCUPANCY_SAMPLED_WORD_BASE,
++    OCCUPANCY_STORAGE_WORD_BASE,
++    OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
++    OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
++    OCCUPANCY_SECOND_PLANE_WORD_BASE,
++];
++
++pub(crate) type OccupancyRange = (u64, Vec<u8>);
++
+ pub(crate) struct Occupancy {
+     words: Vec<u32>,
+-    dirty: Range<usize>,
++    // Sampled and storage indices are usually used together but lie 16 KiB apart. Keep
++    // exact bounds per descriptor class so a batch never uploads the gap between classes.
++    dirty: [Range<usize>; OCCUPANCY_BASES.len()],
+ }
+ 
+ impl Occupancy {
+     pub(crate) fn new() -> Self {
+         Self {
+             words: vec![0; OCCUPANCY_WORDS as usize],
+-            dirty: 0..0,
++            dirty: std::array::from_fn(|_| 0..0),
+         }
+     }
+ 
+@@ -365,25 +377,32 @@ impl Occupancy {
+         };
+         if old != new {
+             self.words[i] = new;
+-            self.dirty = if self.dirty.is_empty() {
++            let class = OCCUPANCY_BASES
++                .iter()
++                .position(|&start| start == base)
++                .expect("an occupancy descriptor class");
++            let dirty = &mut self.dirty[class];
++            *dirty = if dirty.start == dirty.end {
+                 i..i + 1
+             } else {
+-                self.dirty.start.min(i)..self.dirty.end.max(i + 1)
++                dirty.start.min(i)..dirty.end.max(i + 1)
+             };
+         }
+     }
+ 
+-    pub(crate) fn take(&mut self) -> Option<(u64, Vec<u8>)> {
+-        let range = std::mem::take(&mut self.dirty);
+-        (!range.is_empty()).then(|| {
+-            (
+-                4 * range.start as u64,
+-                self.words[range]
+-                    .iter()
+-                    .flat_map(|w| w.to_ne_bytes())
+-                    .collect(),
+-            )
+-        })
++    pub(crate) fn take(&mut self) -> Vec<OccupancyRange> {
++        self.dirty
++            .iter_mut()
++            .filter_map(|dirty| {
++                let range = std::mem::take(dirty);
++                (!range.is_empty()).then(|| {
++                    (
++                        4 * range.start as u64,
++                        self.words[range].iter().flat_map(|w| w.to_ne_bytes()).collect(),
++                    )
++                })
++            })
++            .collect()
+     }
+ }
+ 
+@@ -812,9 +831,9 @@ impl Arrays {
+         }
+     }
+ 
+-    pub(crate) fn occupancy_update(&self) -> Option<(vk::Buffer, u64, Vec<u8>)> {
+-        let (offset, bytes) = lock(self.occupancy.as_ref()?).take()?;
+-        Some((self.fallback?.occupancy_buffer, offset, bytes))
++    pub(crate) fn occupancy_update(&self) -> Option<(vk::Buffer, Vec<OccupancyRange>)> {
++        let updates = lock(self.occupancy.as_ref()?).take();
++        (!updates.is_empty()).then_some((self.fallback?.occupancy_buffer, updates))
+     }
+ 
+     /// Set 1, which each command buffer binds once, before its first pipeline.
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+index eecc7c4284b56db0134f77d86f588ad6bb51fcb3..1f052f193c0b6409ecfa441f636ad2bdf628f340 100644
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -3139,11 +3139,31 @@ fn submit(core: &Core, value: u64, alone: Option<u64>, mut uploads: Vec<Upload>,
+         (false, None) => {}
+     }
+     let mut uploads = kept;
+-    if let (Some((buffer, offset, bytes)), Some(first)) = (occupancy, uploads.first()) {
+-        // A shader may still read the word of an adjacent slot in the preceding submission.
+-        // The upload barrier below makes this update visible to the new submission's shaders.
+-        record::barrier(device, first.command, Reach::Commands);
+-        unsafe { device.cmd_update_buffer(first.command, buffer, offset, &bytes) };
++    if let (Some((buffer, ranges)), Some(first)) = (occupancy, uploads.first()) {
++        // Earlier shaders may still read words shared with adjacent slots. Wait for shader
++        // reads and earlier updates before writing the occupancy buffer. The upload barrier
++        // below makes these writes visible to the new submission's shaders.
++        let barriers = [vk::BufferMemoryBarrier2::default()
++            .src_stage_mask(
++                vk::PipelineStageFlags2::ALL_GRAPHICS
++                    | vk::PipelineStageFlags2::COMPUTE_SHADER
++                    | vk::PipelineStageFlags2::ALL_TRANSFER,
++            )
++            .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::TRANSFER_WRITE)
++            .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
++            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
++            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .buffer(buffer)
++            .size(vk::WHOLE_SIZE)];
++        let dependency = vk::DependencyInfo::default().buffer_memory_barriers(&barriers);
++        // SAFETY: the upload is recording and each range is aligned and inside the buffer.
++        unsafe {
++            device.cmd_pipeline_barrier2(first.command, &dependency);
++            for (offset, bytes) in ranges {
++                device.cmd_update_buffer(first.command, buffer, offset, &bytes);
++            }
++        }
+     }
+     order_fills(core, &uploads);
+     // For the device tests: the group's first segment waits for the test's semaphore
+diff --git a/crates/metal2vulkan-runtime/src/tests/arrays.rs b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+index 04a55b6b3d9d741898e076dd270bbe73c042d6c9..6c53a5f1663c4d1628823b41a881b8ddb947f307 100644
+--- a/crates/metal2vulkan-runtime/src/tests/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+@@ -102,14 +102,35 @@ fn occupancy_bitset_tracks_slots_and_keeps_element_zero_clear() {
+     use crate::arrays::Occupancy;
+     let mut slots = Occupancy::new();
+     slots.set(0, 0, true);
+-    assert!(slots.take().is_none());
++    assert!(slots.take().is_empty());
+     slots.set(0, 5, true);
+-    let previous = slots.take().unwrap();
++    let previous = slots.take();
+     slots.set(0, 6, true);
+-    assert_eq!(slots.take().unwrap(), (0, 96u32.to_ne_bytes().to_vec()));
++    assert_eq!(slots.take(), vec![(0, 96u32.to_ne_bytes().to_vec())]);
+     slots.set(0, 6, false);
+-    assert_eq!(slots.take().unwrap(), previous);
+-    assert_eq!(previous, (0, 32u32.to_ne_bytes().to_vec()));
++    assert_eq!(slots.take(), previous);
++    assert_eq!(previous, vec![(0, 32u32.to_ne_bytes().to_vec())]);
++}
++
++#[test]
++fn occupancy_updates_skip_gaps_between_binding_classes() {
++    use crate::arrays::Occupancy;
++    use metal2vulkan::pipeline::{OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_SECOND_PLANE_WORD_BASE};
++    let mut slots = Occupancy::new();
++    slots.set(OCCUPANCY_SAMPLED_WORD_BASE, 1, true);
++    slots.set(OCCUPANCY_SAMPLED_WORD_BASE, 32, true);
++    slots.set(OCCUPANCY_SECOND_PLANE_WORD_BASE, 3, true);
++    let second_plane = u64::from(OCCUPANCY_SECOND_PLANE_WORD_BASE) * 4;
++    assert_eq!(
++        slots.take(),
++        vec![
++            (0, [2u32.to_ne_bytes(), 1u32.to_ne_bytes()].concat()),
++            (second_plane, 8u32.to_ne_bytes().to_vec()),
++        ]
++    );
++    assert!(slots.take().is_empty());
++    slots.set(OCCUPANCY_SECOND_PLANE_WORD_BASE, 3, false);
++    assert_eq!(slots.take(), vec![(second_plane, vec![0; 4])]);
+ }
+ 
+ #[test]

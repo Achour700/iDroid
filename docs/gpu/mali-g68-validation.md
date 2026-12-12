@@ -66,6 +66,29 @@ Run the same motion at 60 Hz first and compare the warm traces before testing
 rejected frame hint sessions with fewer threads and enables idle Vulkan cache
 checkpoints.
 
+## The 120 Hz Test 8 capture and upstream fixes
+
+The 13:10 capture has 878 successful host copies at an 8.33 ms frame budget.
+Swap-to-copy p50 is 51.8 ms and p95 is 167.3 ms. Before-present p95 is
+161.9 ms, while host draw p95 is 11.5 ms. Android reported 120 Hz. Backboardd
+spent 6.20 s across 258 synchronous render creates. There were 28 first-use
+pipeline waits, the longest 252.8 ms. The host started with zero saved
+reflections and reported 31 shared hits later in the run. The Vulkan cache
+loaded and wrote new data, and the 16-thread ADPF fallback started.
+
+| Upstream change | Applies to this fork |
+| --- | --- |
+| [#163](https://github.com/tiann/iDroid/pull/163) and [#541](https://github.com/tiann/iDroid/pull/541) | The relaxed floor and guarded descriptors are already present. The full-floor probe on this phone stops at layer output and the 512-invocation compute limit. Small-floor composition runs on Vulkan. Drivers without native null descriptors bind stand-in resources and use SPIR-V guards for texture operations. Test 9 uploads only the dirty span of each affected descriptor class and scopes the ordering barrier to the occupancy buffer. |
+| [#549](https://github.com/tiann/iDroid/pull/549) and [#745](https://github.com/tiann/iDroid/pull/745) | Non-coherent host imports and the reduced cost of copied buffers are already in the fork. The log shows in-place cached scanout surfaces. It does not show the hit rate for ordinary host-pointer imports. |
+| [#634](https://github.com/tiann/iDroid/pull/634) | Test 9 backports separate interface size and backing scale. At 390 pt the 2× buffer is 780 × 1688, 44% of the pixels of the 3× buffer. The app supplies matching mode dimensions to the guest and GPU host on restart. |
+| [#39](https://github.com/tiann/iDroid/pull/39) and [#827](https://github.com/tiann/iDroid/pull/827) | Test 9 adapts the image format query cache for definitive Vulkan answers without a pNext chain. It also adapts the ADPF headroom and idle wake for the existing reduced-thread trial. Neither changes the pipeline or frame timing measurements. |
+| [#730](https://github.com/tiann/iDroid/pull/730) | Open PanVK experiment for devices rejected by their stock driver. There is no verified G68 result in that PR. The supplied capture already uses the Realme system driver for composition. |
+
+To compare backing scales, use **Interface size → 390 pt** at both settings
+and choose **Rendering quality → 2×** or **3×**. Check `frame surface` for
+the new dimensions. Test an identical 60 Hz workload once the new APK's cache
+is warm. Keep the 120 Hz capture as a separate experiment.
+
 Use ADB from this checkout, selecting the phone with `ANDROID_SERIAL` if needed.
 Save existing `files/ikernel.args`, `files/gpu-host.args` and
 `files/gpu-enable-guest-features` before changing them.
