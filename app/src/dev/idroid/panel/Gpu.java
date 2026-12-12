@@ -126,7 +126,7 @@ final class Gpu {
      * the opt-in display trial tries that floor with a window before falling back to
      * GPU rendering for the apps and CPU composition for the window server.
      */
-    static List<String> start(Context c, File home) {
+    static List<String> start(Context c, File home, PhoneDisplay display) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
         if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
@@ -172,7 +172,9 @@ final class Gpu {
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
                 if (!appsOnly || watch) {
-                    if (!watch) {
+                    if (display != null) {
+                        Collections.addAll(cmd, "--mode", display.mode());
+                    } else if (!watch) {
                         int[] panel = panel(home);
                         if (panel != null)
                             Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);

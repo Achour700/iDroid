@@ -74,11 +74,26 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
         // Hardware rendering, where the GPU's host starts.
         boolean phone = Device.current(c) == Device.PHONE;
+        PhoneDisplay display = null;
+        if (phone) {
+            android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
+            try {
+                display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
+                        prefs.getInt(PhoneDisplay.SCALE, 3)).effective(extra);
+            } catch (IllegalArgumentException e) {
+                Log.e(TAG, "Invalid phone display option", e);
+                return State.FAILED;
+            }
+            if (display != null && !extra.contains("--phone-display")) {
+                cmd.add("--phone-display");
+                cmd.add(display.spec());
+            }
+        }
         if (phone && Gpu.tryGpuCompositor(c) && Gpu.trialDiagnostics(c)) {
             cmd.add("--log");
             cmd.add("frames,isa");
         }
-        java.util.List<String> gpu = Gpu.start(c, home);
+        java.util.List<String> gpu = Gpu.start(c, home, display);
         cmd.addAll(gpu);
         if (phone && (gpu.isEmpty() || gpu.contains("backboardd"))) {
             // The software panel link can send 30 frames a second (hostlink.h).
@@ -255,6 +270,12 @@ final class Kernel {
     static synchronized void changeTrialPipelineAnswers(Context c, boolean enabled) {
         stopForRestart(c);
         Gpu.setTrialPipelineAnswers(c, enabled);
+    }
+
+    static synchronized void changePhoneDisplay(Context c, PhoneDisplay display) {
+        stopForRestart(c);
+        c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(PhoneDisplay.WIDTH, display.points).putInt(PhoneDisplay.SCALE, display.scale).apply();
     }
 
     private static void stopForRestart(Context c) {

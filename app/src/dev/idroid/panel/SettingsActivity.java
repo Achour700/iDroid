@@ -152,6 +152,14 @@ public final class SettingsActivity extends Activity {
                     getString(on ? R.string.settings_watch_charger_on : R.string.settings_watch_charger_off),
                     v -> { BatteryLink.setWatchOnCharger(this, !on); go(Page.MAIN); });
         } else if (Kernel.hasFirmware(this)) {
+            android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+            PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
+                    prefs.getInt(PhoneDisplay.SCALE, 3));
+            g = group(getString(R.string.phone_display));
+            row(g, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
+                    v -> choosePhoneDisplay(display, true));
+            row(g, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
+                    v -> choosePhoneDisplay(display, false));
             boolean trial = Gpu.tryGpuCompositor(this);
             row(g, getString(R.string.settings_gpu_compositor),
                     getString(trial ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto),
@@ -183,6 +191,37 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    private void choosePhoneDisplay(PhoneDisplay current, boolean zoom) {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        int[] choices = zoom ? PhoneDisplay.WIDTHS : new int[]{2, 3};
+        String[] labels = new String[choices.length];
+        int checked = 0;
+        for (int i = 0; i < choices.length; i++) {
+            int n = choices[i];
+            if (n == (zoom ? current.points : current.scale)) checked = i;
+            PhoneDisplay mode = zoom ? new PhoneDisplay(n, current.scale) : new PhoneDisplay(current.points, n);
+            labels[i] = zoom ? getString(R.string.phone_points, n) : n + "× · " + mode.mode();
+        }
+        int setting = zoom ? R.string.phone_zoom : R.string.phone_quality;
+        new android.app.AlertDialog.Builder(this).setTitle(setting)
+                .setSingleChoiceItems(labels, checked, (dialog, index) -> {
+                    dialog.dismiss();
+                    int n = choices[index];
+                    if (n == (zoom ? current.points : current.scale)) return;
+                    PhoneDisplay next = zoom ? new PhoneDisplay(n, current.scale) : new PhoneDisplay(current.points, n);
+                    new android.app.AlertDialog.Builder(this).setTitle(setting)
+                            .setMessage(R.string.phone_display_restart)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(android.R.string.ok, (confirm, which) ->
+                                    restartGuest(() -> Kernel.changePhoneDisplay(getApplicationContext(), next)))
+                            .show();
+                })
+                .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseTrialRefresh() {
