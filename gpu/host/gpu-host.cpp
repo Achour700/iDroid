@@ -204,6 +204,7 @@ struct Record {
 constexpr uint32_t kRecordMagic = 0x56444749;
 
 bool g_verbose = false;
+bool g_stats = false;  // timing counters, without copying and decoding submitted command buffers
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
@@ -1233,19 +1234,19 @@ class Host {
       if (c.closed) return kIOReturnNotOpen;
       c.calls++;
     }
-    const auto began = g_verbose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto began = g_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     int32_t r = dispatch(c, fd, rq, struct_in, rp, struct_out);
     const uint64_t took =
-        g_verbose
+        g_stats
             ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()
             : 0;
     std::lock_guard<std::mutex> hold(lock_);
     if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
-    if (g_verbose) note_call(c, rq.op, rq.selector, took);
+    if (g_stats) note_call(c, rq.op, rq.selector, took);
     return r;
   }
 
-  // -v: once a second while a client calls, its calls by operation and selector: how many, and
+  // --stats: once a second while a client calls, its calls by operation and selector: how many, and
   // how long they took here in all (lock_ held). The wait for completions is listed apart and is
   // in neither sum: it is the process's completion thread asleep until its next completion, which
   // fills every second, with the screen still or at its full rate.
@@ -1551,7 +1552,7 @@ class Host {
             if (it != refused_pipelines_.end()) {
               if (std::chrono::steady_clock::now() - it->second.at < kRefusalCacheTtl) {
                 cached = it->second.reply;
-                if (g_verbose) c.refusal_cache_hits++;
+                if (g_stats) c.refusal_cache_hits++;
               } else {
                 refused_pipelines_.erase(it);
               }
@@ -2069,7 +2070,7 @@ class Host {
           moved = true;
         }
         RgfxCbComplete done;
-        if (g_verbose && words[1] >= sizeof done) {
+        if (g_stats && words[1] >= sizeof done) {
           memcpy(&done, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof done);
           note_gpu_time(c, done.gpu_start_ns, done.gpu_end_ns);
           if (g_trace) {
@@ -2327,7 +2328,7 @@ class Host {
     q.posted_seen = producer;
   }
 
-  // -v: once a second while a client's command buffers complete, how many did and how long
+  // --stats: once a second while a client's command buffers complete, how many did and how long
   // the GPU ran for them (as the device says: its clock's start and end of each).
   void note_gpu_time(Client& c, uint64_t start_ns, uint64_t end_ns) {
     if (!start_ns || end_ns < start_ns) return;
@@ -2337,12 +2338,16 @@ class Host {
     if (end_ns - start_ns > c.gpu_longest_ns) c.gpu_longest_ns = end_ns - start_ns;
     if (end_ns > c.gpu_last_ns) c.gpu_last_ns = end_ns;
     if (c.gpu_last_ns - c.gpu_first_ns < 1000000000ull) return;
-    VERBOSE("the GPU: %s: %llu command buffers in %.2f s, %.1f ms of the GPU's time (longest %.1f); posted %llu "
-            "(%llu KiB): %llu render passes, %llu draws, %llu blit and %llu compute encoders, %llu dispatches",
-            c.name.c_str(), (unsigned long long)c.gpu_buffers, (c.gpu_last_ns - c.gpu_first_ns) / 1e9, c.gpu_ns / 1e6,
-            c.gpu_longest_ns / 1e6, (unsigned long long)c.posted_buffers, (unsigned long long)(c.posted_bytes >> 10),
-            (unsigned long long)c.passes, (unsigned long long)c.draws, (unsigned long long)c.blits,
-            (unsigned long long)c.computes, (unsigned long long)c.dispatches);
+    char posted[192] = {};
+    if (g_verbose)
+      snprintf(posted, sizeof posted, "; posted %llu (%llu KiB): %llu render passes, %llu draws, %llu blit and "
+                                      "%llu compute encoders, %llu dispatches",
+               (unsigned long long)c.posted_buffers, (unsigned long long)(c.posted_bytes >> 10),
+               (unsigned long long)c.passes, (unsigned long long)c.draws, (unsigned long long)c.blits,
+               (unsigned long long)c.computes, (unsigned long long)c.dispatches);
+    say("the GPU: %s: %llu command buffers in %.2f s, %.1f ms of the GPU's time (longest %.1f)%s",
+        c.name.c_str(), (unsigned long long)c.gpu_buffers, (c.gpu_last_ns - c.gpu_first_ns) / 1e9,
+        c.gpu_ns / 1e6, c.gpu_longest_ns / 1e6, posted);
     c.gpu_buffers = c.gpu_ns = c.gpu_longest_ns = c.gpu_first_ns = c.gpu_last_ns = 0;
     c.posted_buffers = c.posted_bytes = c.passes = c.computes = c.blits = c.draws = c.dispatches = 0;
   }
@@ -2812,6 +2817,12 @@ class Host {
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
     }
+    const auto now_ns = [] {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    };
+    const uint64_t start_ns = g_frame_hint && since_ns && period_ns ? now_ns() : 0;
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
     const uint64_t seqno = post_present(surface);
@@ -2826,12 +2837,7 @@ class Host {
           (unsigned long long)presents_not_drawn_.load());
     copies_.erase(pending);
     hold.unlock();
-    if (drawn && since_ns && period_ns && g_frame_hint) {
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-      if (now > since_ns) frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
-    }
+    if (drawn && start_ns) frame_hint_.report(since_ns, start_ns, now_ns(), period_ns);
     return kIOReturnSuccess;
   }
 
@@ -3103,6 +3109,8 @@ int main(int argc, char** argv) {
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
     if (!strcmp(argv[arg], "-v")) {
       g_verbose = true;
+    } else if (!strcmp(argv[arg], "--stats")) {
+      g_stats = true;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
     } else if (!strcmp(argv[arg], "--require-display")) {
@@ -3137,13 +3145,16 @@ int main(int argc, char** argv) {
       break;
     }
   }
+  g_stats |= g_verbose;
   if (argc - arg != 1) {
     fprintf(stderr,
-            "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
+            "usage: gpu-host [--stats|-v|--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
             "                [--no-frame-hint] [--driver DIR] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
+            "  --stats          report CPU call and GPU completion timings without decoding submitted commands\n"
+            "  -v               --stats, with verbose logs and the draw counts of submitted commands\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
             "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"

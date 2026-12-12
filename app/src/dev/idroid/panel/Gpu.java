@@ -96,13 +96,13 @@ final class Gpu {
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
-                // host's options in place of -v (--trace: a line for each command buffer), after
+                // host's options in place of --stats (--trace: a line for each command buffer), after
                 // the driver's, so that they can change them.
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                if (flags.isEmpty()) cmd.add("--stats"); else cmd.addAll(flags);
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
                 if (!appsOnly || watch) {

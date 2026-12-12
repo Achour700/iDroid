@@ -32,11 +32,16 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <mutex>
+#include <optional>
+#include <thread>
 #include <vector>
 
 class FrameHint {
@@ -44,22 +49,35 @@ class FrameHint {
   // `say` writes a line of the host's log.
   explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) {}
 
-  // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
-  // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
-  // that stood still, not a frame).
-  void report(int64_t actual_ns, int64_t period_ns) {
-    if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
+  ~FrameHint() {
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      stopping_ = true;
+    }
+    changed_.notify_one();
+    if (worker_.joinable()) worker_.join();
+  }
+
+  // Never run Binder calls or scan /proc on the thread releasing the swap. If the hint
+  // service is busy, the next report replaces the pending one without delaying frames.
+  void report(uint64_t queued_ns, uint64_t present_ns, uint64_t drawn_ns, uint64_t period_ns) {
+    if (!queued_ns || !period_ns || period_ns > kSecondNs || present_ns < queued_ns || drawn_ns <= present_ns ||
+        drawn_ns - queued_ns >= kSecondNs)
+      return;
     std::lock_guard<std::mutex> hold(lock_);
-    if (!load()) return;
-    const int64_t now = now_ns();
-    if (now - threads_at_ >= kSecondNs) update_threads(now);
-    if (!session_) return;
-    if (period_ns != target_ns_ && update_target_(session_, period_ns) == 0) target_ns_ = period_ns;
-    report_(session_, actual_ns);
-    note(now, actual_ns);
+    pending_ = Sample{static_cast<int64_t>(present_ns - queued_ns),
+                      static_cast<int64_t>(drawn_ns - present_ns), static_cast<int64_t>(period_ns)};
+    if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+    changed_.notify_one();
   }
 
  private:
+  struct Sample {
+    int64_t before_present_ns;
+    int64_t draw_ns;
+    int64_t period_ns;
+  };
+
   using GetManager = void* (*)();
   using CreateSession = void* (*)(void* manager, const int32_t* tids, size_t size, int64_t target_ns);
   using UpdateTarget = int (*)(void* session, int64_t target_ns);
@@ -76,10 +94,32 @@ class FrameHint {
     return static_cast<int64_t>(ts.tv_sec) * kSecondNs + ts.tv_nsec;
   }
 
+  void run() {
+    const bool use_hints = load();
+    const auto self = static_cast<int32_t>(syscall(SYS_gettid));
+    for (;;) {
+      Sample sample;
+      {
+        std::unique_lock<std::mutex> hold(lock_);
+        changed_.wait(hold, [this] { return stopping_ || pending_.has_value(); });
+        if (stopping_) break;
+        sample = *pending_;
+        pending_.reset();
+      }
+      const int64_t now = now_ns();
+      if (use_hints && now - threads_at_ >= kSecondNs) update_threads(now, self, sample.period_ns);
+      if (session_) {
+        if (sample.period_ns != target_ns_ && update_target_(session_, sample.period_ns) == 0)
+          target_ns_ = sample.period_ns;
+        report_(session_, sample.before_present_ns + sample.draw_ns);
+      }
+      note(now, sample);
+    }
+    if (session_) close_(session_);
+  }
+
   // Whether the hint service's functions and manager are here: looked up once.
   bool load() {
-    if (loaded_) return manager_ != nullptr;
-    loaded_ = true;
     void* lib = dlopen("libandroid.so", RTLD_NOW);
     if (!lib) return false;
     auto get_manager = reinterpret_cast<GetManager>(dlsym(lib, "APerformanceHint_getManager"));
@@ -111,39 +151,58 @@ class FrameHint {
 
   // The session of this process's threads as they are now, made or changed where they differ
   // from its own.
-  void update_threads(int64_t now) {
+  void update_threads(int64_t now, int32_t self, int64_t period_ns) {
     threads_at_ = now;
     std::vector<int32_t> tids = threads();
+    tids.erase(std::remove(tids.begin(), tids.end(), self), tids.end());
     if (tids.empty() || tids == tids_) return;
     if (session_ && set_threads_ && set_threads_(session_, tids.data(), tids.size()) == 0) {
       tids_ = std::move(tids);
       return;
     }
     if (session_) close_(session_);
-    session_ = create_(manager_, tids.data(), tids.size(), target_ns_ ? target_ns_ : kSecondNs / 60);
+    session_ = create_(manager_, tids.data(), tids.size(), period_ns);
     if (!session_ && !refused_) say_("the frame hint: the session of %zu threads was refused", tids.size());
+    if (session_ && tids_.empty()) say_("the frame hint: session active for %zu threads", tids.size());
     refused_ = !session_;
+    target_ns_ = session_ ? period_ns : 0;
     tids_ = session_ ? std::move(tids) : std::vector<int32_t>();
   }
 
-  // Once a second while frames are reported: how many, their median and longest time, and
-  // the target.
-  void note(int64_t now, int64_t actual_ns) {
-    if (times_.size() < kTimes) times_.push_back(actual_ns);
+  // Sample both sides of kPresent even if the device's hint service is unavailable.
+  void note(int64_t now, const Sample& sample) {
+    if (last_sample_ && now - last_sample_ > 2 * kSecondNs) {
+      times_.clear();
+      since_ = before_present_sum_ = draw_sum_ = 0;
+    }
+    last_sample_ = now;
+    if (times_.size() < kTimes) {
+      times_.push_back(sample.before_present_ns + sample.draw_ns);
+      before_present_sum_ += sample.before_present_ns;
+      draw_sum_ += sample.draw_ns;
+    }
     if (!since_) since_ = now;
     if (now - since_ < kSecondNs) return;
     std::sort(times_.begin(), times_.end());
-    say_("the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median (longest %.1f) "
-         "against %.2f ms; %zu threads",
+    const double scale = 1e6 * times_.size();
+    say_("frame timing: %zu samples in %.2f s; swap to picture %.1f ms median, %.1f ms max; "
+         "before present %.1f ms and host draw %.1f ms on average, budget %.2f ms",
          times_.size(), (now - since_) / 1e9, times_[times_.size() / 2] / 1e6, times_.back() / 1e6,
-         target_ns_ / 1e6, tids_.size());
+         before_present_sum_ / scale, draw_sum_ / scale, sample.period_ns / 1e6);
     times_.clear();
     since_ = now;
+    before_present_sum_ = draw_sum_ = 0;
   }
 
   void (*say_)(const char* fmt, ...);
-  std::mutex lock_;  // all below
-  bool loaded_ = false, refused_ = false;
+  std::mutex lock_;  // protects pending_ and stopping_
+  std::condition_variable changed_;
+  std::optional<Sample> pending_;
+  bool stopping_ = false;
+  std::thread worker_;
+
+  // Only the worker touches the session and the sample summaries.
+  bool refused_ = false;
   void* manager_ = nullptr;
   void* session_ = nullptr;
   CreateSession create_ = nullptr;
@@ -155,5 +214,8 @@ class FrameHint {
   int64_t threads_at_ = 0;     // when they were last read
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
+  int64_t last_sample_ = 0;
+  int64_t before_present_sum_ = 0;
+  int64_t draw_sum_ = 0;
   std::vector<int64_t> times_;
 };
