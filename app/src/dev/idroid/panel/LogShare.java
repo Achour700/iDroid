@@ -49,12 +49,32 @@ final class LogShare {
         File home = Kernel.home(c);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
+            text(out, "android-exits.txt", androidExits(c));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         }
         return zip;
+    }
+
+    private static String androidExits(Context c) {
+        StringBuilder out = new StringBuilder("Phantom process monitoring: ").append(Setup.phantom(c)).append('\n');
+        if (android.os.Build.VERSION.SDK_INT < 30) return out.append("Exit history requires Android 11.\n").toString();
+        android.app.ActivityManager manager = c.getSystemService(android.app.ActivityManager.class);
+        if (manager == null) return out.append("ActivityManager unavailable.\n").toString();
+        try {
+            for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(
+                    c.getPackageName(), 0, 15)) {
+                out.append(new Date(exit.getTimestamp())).append(" pid=").append(exit.getPid())
+                        .append(" name=").append(exit.getProcessName()).append(" reason=").append(exit.getReason())
+                        .append(" status=").append(exit.getStatus()).append(' ')
+                        .append(exit.getDescription()).append('\n');
+            }
+        } catch (RuntimeException e) {
+            out.append("Exit history unavailable: ").append(e.getClass().getSimpleName()).append('\n');
+        }
+        return out.toString();
     }
 
     /** The share sheet, for an archive collect made. */
