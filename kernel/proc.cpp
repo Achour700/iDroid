@@ -81,7 +81,7 @@ struct Proc {
   bool task_gone;                 // its task (port space) has been destroyed
   bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
   char container[512];            // sandbox data container path, if containerized
-  uint64_t isa_traps;             // successful ISA traps in the current sample interval
+  uint64_t isa_traps[kIsaKinds];  // successful ISA traps in the current sample interval
 };
 
 struct Table {
@@ -89,7 +89,7 @@ struct Table {
   std::atomic<uint32_t> events;  // bumped on every exec, fork and exit (EVFILT_PROC)
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
-  uint64_t isa_totals[kIsaKinds];
+  uint64_t isa_reaped_totals[kIsaKinds];  // final counts of reaped slots, under lock
   uint64_t crash_reports[1024];
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
@@ -269,8 +269,7 @@ bool first_crash_report(const char* executable) {
 }
 
 void note_isa_trap(IsaTrap trap) {
-  __atomic_fetch_add(&g->isa_totals[static_cast<size_t>(trap)], 1, __ATOMIC_RELAXED);
-  __atomic_fetch_add(&self().isa_traps, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&self().isa_traps[static_cast<size_t>(trap)], 1, __ATOMIC_RELAXED);
 }
 
 void start_isa_stats() {
@@ -282,11 +281,20 @@ void start_isa_stats() {
     for (;;) {
       sleep(1);
       std::array<Active, 5> top{};
+      uint64_t totals[kIsaKinds];
       {
         shm::Hold h(g->lock);
+        memcpy(totals, g->isa_reaped_totals, sizeof totals);
+        memset(g->isa_reaped_totals, 0, sizeof g->isa_reaped_totals);
         for (auto& p : g->procs) {
           if (!p.used) continue;
-          const uint64_t count = __atomic_exchange_n(&p.isa_traps, 0, __ATOMIC_RELAXED);
+          uint64_t count = 0;
+          for (size_t i = 0; i < kIsaKinds; ++i) {
+            if (!__atomic_load_n(&p.isa_traps[i], __ATOMIC_RELAXED)) continue;
+            const uint64_t sampled = __atomic_exchange_n(&p.isa_traps[i], 0, __ATOMIC_RELAXED);
+            totals[i] += sampled;
+            count += sampled;
+          }
           if (count <= top.back().count) continue;
           Active sample{count, {}};
           memcpy(sample.name, p.comm, sizeof sample.name);
@@ -298,7 +306,7 @@ void start_isa_stats() {
       size_t used = 0;
       uint64_t total = 0;
       for (size_t i = 0; i < kIsaKinds; ++i) {
-        uint64_t count = __atomic_exchange_n(&g->isa_totals[i], 0, __ATOMIC_RELAXED);
+        const uint64_t count = totals[i];
         total += count;
         if (count) used += snprintf(detail + used, sizeof detail - used, " %s=%llu", names[i], (unsigned long long)count);
       }
@@ -891,6 +899,9 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
       out_pid = p->pid;
       if (WIFEXITED(st) || WIFSIGNALED(st)) {
         p->exited = true;
+        // waitpid has confirmed that no thread of this child can add another trap.
+        for (size_t i = 0; i < kIsaKinds; ++i)
+          g->isa_reaped_totals[i] += __atomic_load_n(&p->isa_traps[i], __ATOMIC_RELAXED);
         p->used = false;
         if (!p->task_gone) reap_task = p->task;  // (its slot may be another process's by now)
         p->task_gone = true;
