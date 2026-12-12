@@ -7,8 +7,9 @@ Upstream-Status: Pending
 Signed-off-by: Codex <codex@openai.com>
 ---
  .../reims-vgpu-vulkan/src/os/compile_helper/linux.rs |  7 +++++++
+ crates/reims-vgpu/Cargo.toml                         |  3 +++
  crates/reims-vgpu/src/graphics/compile.rs            | 12 ++++++++++++
- 2 files changed, 19 insertions(+)
+ 3 files changed, 22 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs b/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs
 index fa223f20b8366247836175b1d430477eb1c3b083..d7884126459aa5bf1c3e6565c5a009df87d744ce 100644
@@ -35,6 +36,20 @@ index fa223f20b8366247836175b1d430477eb1c3b083..d7884126459aa5bf1c3e6565c5a009df
              Ok(())
          });
      }
+diff --git a/crates/reims-vgpu/Cargo.toml b/crates/reims-vgpu/Cargo.toml
+index 1727525d8348db452d6c649a911c3468e3b8cfbc..a6f4f894e6501402578e7bf8b65f07f5c7e11ca5 100644
+--- a/crates/reims-vgpu/Cargo.toml
++++ b/crates/reims-vgpu/Cargo.toml
+@@ -60,6 +60,9 @@ windows-sys = { workspace = true, features = [
+     "Win32_System_Threading",
+ ] }
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++libc.workspace = true
++
+ [dev-dependencies]
+ reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
+ # The host-only video harness's frame hashes (`graphics::video_harness`).
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
 index de783eb89944f42c4ed9b732d745a7d700b69bb2..ce45fbac87cff2aabf1f00fd69da2a6859f2d0fe 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
