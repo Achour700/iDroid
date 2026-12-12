@@ -1100,6 +1100,23 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns);
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
+  if (since_ns && log_on(Log::kFrames)) {
+    static thread_local uint64_t sampled_second;
+    const uint64_t second = since_ns / 1000000000;
+    if (sampled_second != second) {
+      sampled_second = second;
+      hostlink::Picture picture;
+      {
+        std::lock_guard<std::mutex> hold(g_front.lock);
+        picture = g_front.picture;
+      }
+      logf("frame surface: %ux%u bpp=%d stride=%llu nominal_bytes=%llu route=%s",
+           picture.width, picture.height, picture.rgba16f ? 8 : 4,
+           (unsigned long long)picture.bytes_per_row,
+           (unsigned long long)(picture.bytes_per_row * picture.height),
+           on_host ? (copied && *copied ? "host-copy-confirmed" : "host-pending") : "panel-link");
+    }
+  }
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
