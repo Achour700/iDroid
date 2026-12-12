@@ -7,6 +7,9 @@ drivers). For build instructions, architecture overview, and test commands, see
 
 ## Documents
 
+- [Mali-G68 compositor measurements](mali-g68-validation.md) — a repeatable workload,
+  frame and submission timing, and how to verify each opt-in experiment.
+
 - [In-place attachment reads (`[[color(n)]]`) on Adreno](in-place-attachment-reads.md) —
   root-cause analysis of the App Library / Today View speckle on Adreno 840 (four stacked
   causes, including the Qualcomm FlexRender single-subpass bug), the four-part fix in

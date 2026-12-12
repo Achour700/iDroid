@@ -132,6 +132,11 @@ screen, long-press the Android launcher icon and choose **Settings → Display
 rendering → Automatic display rendering**. Both choices reuse the installed
 firmware and Data volume.
 
+The small-floor trial chooses 30 Hz initially and offers 45 and 60 Hz in Settings.
+The [Mali-G68 validation procedure](../docs/gpu/mali-g68-validation.md) covers
+equal-workload captures, submission timings, cache checkpoints and CPU placement
+experiments.
+
 Guest ARM64 code runs directly on the CPU. During firmware preparation, Android
 devices without RCpc now get the existing `LDAPR`-to-`LDAR` rewrite in the shared
 cache. This avoids instruction traps at those sites. It takes effect on cache

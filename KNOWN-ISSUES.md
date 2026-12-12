@@ -82,6 +82,10 @@ GPU, give its tracking issue a 👍 or write in
 [Discussions](https://github.com/tiann/iDroid/discussions/categories/ideas), rather than opening
 an issue.
 
+The Mali-G68 small-floor compositor remains experimental. Reports from the
+Realme 11 Pro show uneven frame delivery. See the [measurement procedure](docs/gpu/mali-g68-validation.md)
+to compare submission, first-use pipeline waits and presentation at the same cadence.
+
 ## The signing key
 
 The project's signing key stays private: any APK signed with it installs as an update over the
