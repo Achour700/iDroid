@@ -397,16 +397,16 @@ final class Gpu {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         boolean smallPhone = small && Device.current(c) == Device.PHONE;
+        List<String> features = Kernel.lines(new File(home, "gpu-enable-guest-features"));
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         // The small-floor Mali driver spends a long time compiling the camera service's
         // pipelines, several of which require features outside the runtime's support.
-        if (smallPhone || !cameraProvider.isFile())
+        if (!cameraProvider.isFile() || (smallPhone && !features.contains("cameracaptured")))
             Collections.addAll(o, "--gpu-not", "cameracaptured");
-        Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+        for (String gate : new String[] {"CA_DISABLE_PRECOMPILED_PIPELINES", "CA_DISABLE_COMPRESSED_CG_IMAGES",
+                "RB_DISABLE_GPU", "CA_DISABLE_COMPUTE_BLUR", "CA_DISABLE_BACKDROP_COMPUTE"}) {
+            if (!features.contains(gate)) Collections.addAll(o, "--guest-env", gate + "=1");
+        }
         // The small floor sets its rate at the call site for the display trial, or at
         // Kernel.boot for the CPU-composited panel link.
         if (smallPhone) return o;
