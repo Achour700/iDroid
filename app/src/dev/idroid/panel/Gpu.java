@@ -51,6 +51,17 @@ final class Gpu {
     private static final String SHIM = "libidroid_vulkan.so";
     /** Beside the root: the driver the last host that took a device had, "turnip" or "system". */
     private static final String DRIVER = "gpu-driver";
+    private static final String PREFS = "graphics";
+    private static final String TRY_GPU_COMPOSITOR = "try-gpu-compositor";
+
+    static boolean tryGpuCompositor(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRY_GPU_COMPOSITOR, false);
+    }
+
+    static void setTryGpuCompositor(Context c, boolean enabled) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(TRY_GPU_COMPOSITOR, enabled).apply();
+    }
 
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
@@ -58,8 +69,9 @@ final class Gpu {
      * the root, a GPU the library does not take): iOS then draws on the CPU. The driver the
      * last boot's host had is tried first, then the other, where the package carries Turnip.
      * If neither driver clears the full floor, try the small floor, which also accepts
-     * devices with 512-thread compute workgroups and no shaderOutputLayer. The GPU then
-     * draws for the apps alone and the window server composites on the CPU.
+     * devices with 512-thread compute workgroups and no shaderOutputLayer. On phones,
+     * the opt-in display trial tries that floor with a window before falling back to
+     * GPU rendering for the apps and CPU composition for the window server.
      */
     static List<String> start(Context c, File home) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
@@ -74,10 +86,13 @@ final class Gpu {
                 return Collections.emptyList();  // a package without this device's bundle
             }
             log.delete();
+            boolean tryDisplay = !watch && tryGpuCompositor(c);
             boolean stuck = false;
-            for (int pass = 0; pass < 2 && !stuck; pass++)
+            for (int pass = 0; pass < (tryDisplay ? 3 : 2) && !stuck; pass++)
             for (boolean turnip : drivers(c, home)) {
-                boolean small = pass == 1;
+                boolean small = pass != 0;
+                boolean displayTrial = tryDisplay && pass == 1;
+                boolean appsOnly = small && !displayTrial;
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
@@ -90,7 +105,7 @@ final class Gpu {
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
-                if (!small || watch) {
+                if (!appsOnly || watch) {
                     if (!watch) {
                         int[] panel = panel(home);
                         if (panel != null)
@@ -98,16 +113,17 @@ final class Gpu {
                     }
                     Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 }
+                if (displayTrial) cmd.add("--require-display");
                 cmd.add(SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
-                            + (small ? ", for the apps alone" : "") + ")");
+                            + (displayTrial ? ", GPU display trial" : appsOnly ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
                     List<String> o = options(c, home, small);
-                    if (small) Collections.addAll(o, "--gpu-not", "backboardd");
+                    if (appsOnly) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 boolean ended = end(p);
@@ -314,19 +330,20 @@ final class Gpu {
     private static List<String> options(Context c, File home, boolean small) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
-        boolean phoneAppsOnly = small && Device.current(c) == Device.PHONE;
+        boolean smallPhone = small && Device.current(c) == Device.PHONE;
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         // The small-floor Mali driver spends a long time compiling the camera service's
         // pipelines, several of which require features outside the runtime's support.
-        if (phoneAppsOnly || !cameraProvider.isFile())
+        if (smallPhone || !cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // Kernel.boot sets the rate for the phone's software panel link.
-        if (phoneAppsOnly) return o;
+        // On the small floor, the display trial uses the default 60 Hz. For apps-only
+        // mode Kernel.boot sets the software panel link to 30 Hz.
+        if (smallPhone) return o;
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);

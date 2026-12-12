@@ -2972,6 +2972,7 @@ int main(int argc, char** argv) {
   int arg = 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
+  bool require_display = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -2979,6 +2980,8 @@ int main(int argc, char** argv) {
       g_verbose = true;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
+    } else if (!strcmp(argv[arg], "--require-display")) {
+      require_display = true;
     } else if (!strcmp(argv[arg], "--mode") && arg + 1 < argc &&
                sscanf(argv[arg + 1], "%ux%u", &mode_width, &mode_height) == 2) {
       arg++;
@@ -3023,7 +3026,12 @@ int main(int argc, char** argv) {
             "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
             "                   device's own, by libidroid_vulkan.so beside this program\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
-            "                   command that runs the display link's relay as the app's user\n");
+            "                   command that runs the display link's relay as the app's user\n"
+            "  --require-display  require an Android display surface before starting\n");
+    return 2;
+  }
+  if (require_display && !relay) {
+    say("--require-display needs --display");
     return 2;
   }
   const char* path = argv[arg];
@@ -3059,6 +3067,10 @@ int main(int argc, char** argv) {
   static Host host;
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+  if (require_display && (!relay || !display.wait_for_surface(std::chrono::seconds(3)))) {
+    say("the display: no app surface at startup");
+    return 1;
+  }
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {

@@ -141,6 +141,11 @@
     <string name="settings_watch_charger_on">On: it charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">Off: on the wrist, running on its battery</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
+    <string name="settings_gpu_compositor">Display rendering</string>
+    <string name="settings_gpu_compositor_trial">GPU compositor trial</string>
+    <string name="settings_gpu_compositor_auto">Automatic display rendering</string>
+    <string name="settings_gpu_compositor_warning">Try composing the screen on the GPU. iOS will restart with your installed system and data. If the screen stays black, long-press ARM Guest Lab on the Android home screen, open Settings and switch this option back to Automatic display rendering.</string>
+    <string name="settings_gpu_compositor_restart">Restart iOS with automatic display rendering. Your installed system and data will be kept.</string>
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
     <string name="settings_logs">Share logs</string>

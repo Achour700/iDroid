@@ -151,6 +151,11 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.settings_watch_charger),
                     getString(on ? R.string.settings_watch_charger_on : R.string.settings_watch_charger_off),
                     v -> { BatteryLink.setWatchOnCharger(this, !on); go(Page.MAIN); });
+        } else if (Kernel.hasFirmware(this)) {
+            boolean trial = Gpu.tryGpuCompositor(this);
+            row(g, getString(R.string.settings_gpu_compositor),
+                    getString(trial ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto),
+                    v -> changeGpuCompositor(!trial));
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -175,19 +180,36 @@ public final class SettingsActivity extends Activity {
                 .setTitle(getString(R.string.settings_device_switch, d.name))
                 .setMessage(getString(R.string.settings_device_switch_detail, Device.current(this).name))
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    final android.content.Context app = getApplicationContext();
-                    new Thread(() -> {
-                        Kernel.switchTo(app, d);
-                        runOnUiThread(() -> {
-                            startActivity(new android.content.Intent(app, MainActivity.class)
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
-                            finish();
-                        });
-                    }, "switch device").start();
-                })
+                .setPositiveButton(android.R.string.ok,
+                        (dialog, which) -> restartGuest(() -> Kernel.switchTo(getApplicationContext(), d)))
                 .show();
+    }
+
+    private void changeGpuCompositor(boolean enabled) {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(enabled ? R.string.settings_gpu_compositor_trial : R.string.settings_gpu_compositor_auto)
+                .setMessage(enabled ? R.string.settings_gpu_compositor_warning : R.string.settings_gpu_compositor_restart)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        restartGuest(() -> Kernel.changeGpuCompositor(getApplicationContext(), enabled)))
+                .show();
+    }
+
+    private void restartGuest(Runnable change) {
+        new Thread(() -> {
+            change.run();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                startActivity(new android.content.Intent(this, MainActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                finish();
+            });
+        }, "restart guest").start();
     }
 
     private void about() {

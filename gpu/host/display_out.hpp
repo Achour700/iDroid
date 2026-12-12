@@ -69,6 +69,11 @@ class DisplayOut {
     return link_ >= 0 && showing_;
   }
 
+  bool wait_for_surface(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> hold(lock_);
+    return surface_ready_.wait_for(hold, timeout, [this] { return link_ >= 0 && showing_; });
+  }
+
   // A second's count, for the log: frames sent, and since the start.
   void note_presented() {
     std::lock_guard<std::mutex> hold(lock_);
@@ -211,6 +216,7 @@ class DisplayOut {
           if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
           if (!showing) forget_link();  // (its buffers stay known to it, but cost little to send again)
           showing_ = showing;
+          if (showing_) surface_ready_.notify_one();
         }
       }
       {
@@ -241,6 +247,7 @@ class DisplayOut {
 
   std::mutex lock_;  // all below
   std::condition_variable image_released_;
+  std::condition_variable surface_ready_;
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows

@@ -209,15 +209,24 @@ final class Kernel {
      * never takes the old one's last moments for the new one running.
      */
     static synchronized void switchTo(Context c, Device d) {
+        stopForRestart(c);
+        Device.select(c, d);
+    }
+
+    static synchronized void changeGpuCompositor(Context c, boolean enabled) {
+        stopForRestart(c);
+        Gpu.setTryGpuCompositor(c, enabled);
+    }
+
+    private static void stopForRestart(Context c) {
         if (process == null) panelPort = savedPort(c);
         killAll();
         process = null;
         // The processes are ending, not ended: until the old system's panel link is gone a
-        // boot would take it for a running system of the new device and start nothing.
+        // boot would take it for a running system and start nothing.
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers() && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
-        Device.select(c, d);
     }
 
     /** Powers the phone off: ends every guest process. */
