@@ -201,8 +201,54 @@ func repruneOldRoot(t *testing.T, stamp string) {
 	if _, ok := disabled["com.apple.chronod"]; ok {
 		t.Error("chronod still in disabled.plist")
 	}
-	if b, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); string(b) != launchdPruneVersion {
+	if b, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); string(b) != launchdPruneVersion+"no-camera-provider\n" {
 		t.Errorf("stamp = %q", b)
+	}
+}
+
+func TestCameraThrottleTracksProvider(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	provider := filepath.Join(root, "System/Library/MediaCapture/ISP.mediacapture")
+	for _, file := range []string{cache, provider} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = "cameracaptured"
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{
+		key: map[string]any{"Label": "com.apple.cameracaptured", "ThrottleInterval": uint64(10),
+			"MachServices": map[string]any{"camera": true}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []bool{false, true, false} {
+		if installed {
+			if err := os.WriteFile(provider, []byte("provider"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(provider); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := pruneLaunchdCache(root); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		job := doc["LaunchDaemons"].(map[string]any)[key].(map[string]any)
+		want := uint64(120)
+		if installed {
+			want = 10
+		}
+		if job["ThrottleInterval"] != want || job["MachServices"] == nil {
+			t.Fatalf("provider installed=%v, camera job=%#v", installed, job)
+		}
 	}
 }
 

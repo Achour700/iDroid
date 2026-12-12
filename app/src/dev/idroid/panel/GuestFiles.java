@@ -39,11 +39,11 @@ final class GuestFiles {
         }
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
-        daemonJobs(c, root);
         shallowFramebuffer(root);
         timeZone(root);
         registry(c, root);
         camera(c, root);
+        daemonJobs(c, root);
     }
 
     private static void camera(Context c, File root) {

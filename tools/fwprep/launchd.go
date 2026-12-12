@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v8\n"
+const launchdPruneVersion = "p1-2-v9\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -366,12 +366,20 @@ func pruneLaunchdCache(root string) error {
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
 	stampPath := filepath.Join(xpcDir, ".launchd.pruned")
+	watch := isWatch(root)
+	camera, cameraErr := os.Stat(filepath.Join(root, "System/Library/MediaCapture/ISP.mediacapture"))
+	noCamera := !watch && (os.IsNotExist(cameraErr) ||
+		(cameraErr == nil && (!camera.Mode().IsRegular() || camera.Size() == 0)))
+	stamp := launchdPruneVersion
+	if noCamera {
+		stamp += "no-camera-provider\n"
+	}
 
 	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
 		return nil
 	}
 	if _, err := os.Stat(origPath); err == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == stamp {
 			return nil
 		}
 	} else if os.IsNotExist(err) {
@@ -400,12 +408,14 @@ func pruneLaunchdCache(root string) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
-	watch := isWatch(root)
 	pruneLaunchdDocFor(doc, watch)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
 		ownJobs(root, lds)
+		if noCamera {
+			throttleCameraJob(lds)
+		}
 	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
@@ -415,7 +425,17 @@ func pruneLaunchdCache(root string) error {
 	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
+	return writeFileAtomic(stampPath, []byte(stamp))
+}
+
+// Keep the Mach service registered on systems with no provider, but let launchd back
+// off after a failed launch instead of losing CPU time on repeated camera startup.
+func throttleCameraJob(daemons map[string]any) {
+	for _, raw := range daemons {
+		if job, ok := raw.(map[string]any); ok && job["Label"] == "com.apple.cameracaptured" {
+			job["ThrottleInterval"] = uint64(120)
+		}
+	}
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
