@@ -99,9 +99,12 @@ final class Gpu {
             }
             log.delete();
             boolean tryDisplay = !watch && tryGpuCompositor(c);
+            List<String> previous = knownDriver(c, home);
+            int firstPass = previous.size() == 3 && previous.get(2).equals("small") ? 1 : 0;
+            List<Boolean> driverOrder = drivers(c, previous);
             boolean stuck = false;
-            for (int pass = 0; pass < (tryDisplay ? 3 : 2) && !stuck; pass++)
-            for (boolean turnip : drivers(c, home)) {
+            for (int pass = firstPass; pass < (tryDisplay ? 3 : 2) && !stuck; pass++)
+            for (boolean turnip : driverOrder) {
                 boolean small = pass != 0;
                 boolean displayTrial = tryDisplay && pass == 1;
                 boolean appsOnly = small && !displayTrial;
@@ -133,7 +136,7 @@ final class Gpu {
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
                             + (displayTrial ? ", GPU display trial" : appsOnly ? ", for the apps alone" : "") + ")");
-                    remember(c, home, turnip);
+                    remember(c, home, turnip, small);
                     List<String> o = options(c, home, small);
                     if (displayTrial) Collections.addAll(o, "--refresh", String.valueOf(trialRefresh(c)));
                     if (appsOnly) Collections.addAll(o, "--gpu-not", "backboardd");
@@ -168,9 +171,12 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
+            List<String> previous = knownDriver(c, home);
+            int firstPass = previous.size() == 3 && previous.get(2).equals("small") ? 1 : 0;
+            List<Boolean> driverOrder = drivers(c, previous);
             boolean stuck = false;
-            for (int pass = 0; pass < 2 && !stuck; pass++)
-            for (boolean turnip : drivers(c, null)) {
+            for (int pass = firstPass; pass < 2 && !stuck; pass++)
+            for (boolean turnip : driverOrder) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
@@ -180,7 +186,7 @@ final class Gpu {
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, turnip);
+                    remember(c, home, turnip, pass == 1);
                     return pass == 1 ? Probe.APPS : Probe.YES;
                 }
                 if (!ended) { stuck = true; break; }
@@ -199,15 +205,41 @@ final class Gpu {
      * which driver takes the device, the device's own first again then; none given: the device's
      * own first).
      */
-    private static List<Boolean> drivers(Context c, File home) {
+    private static List<Boolean> drivers(Context c, List<String> previous) throws InterruptedException {
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
         boolean carried = new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
-        boolean last = carried && home != null
-                && Kernel.lines(new File(home, DRIVER)).equals(java.util.Arrays.asList("turnip", stamp(c)));
+        boolean last = carried && !previous.isEmpty() && previous.get(0).equals("turnip");
         List<Boolean> order = new ArrayList<>();
         order.add(last);
-        if (carried) order.add(!last);
+        if (carried && (last || qualcommVulkan())) order.add(!last);
         return order;
+    }
+
+    private static boolean qualcommVulkan() throws InterruptedException {
+        Process property = null;
+        try {
+            property = new ProcessBuilder("/system/bin/getprop", "ro.hardware.vulkan").start();
+            if (!property.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) return false;
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(property.getInputStream()))) {
+                String value = reader.readLine();
+                if (value == null) return false;
+                value = value.trim().toLowerCase(java.util.Locale.ROOT);
+                return value.equals("adreno") || value.equals("qcom") || value.equals("qualcomm")
+                        || value.startsWith("adreno.");
+            }
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (property != null && property.isAlive()) property.destroyForcibly();
+        }
+    }
+
+    private static List<String> knownDriver(Context c, File home) {
+        List<String> record = Kernel.lines(new File(home, DRIVER));
+        if ((record.size() == 2 || record.size() == 3) && record.get(1).equals(stamp(c)))
+            return record;
+        return Collections.emptyList();
     }
 
     /**
@@ -228,13 +260,18 @@ final class Gpu {
     }
 
     /** Records the driver that took the device, with this package's and this system's stamp. */
-    private static void remember(Context c, File home, boolean turnip) {
-        if (home == null) return;
-        String record = (turnip ? "turnip" : "system") + "\n" + stamp(c) + "\n";
-        try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
-            out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    private static void remember(Context c, File home, boolean turnip, boolean small) {
+        String record = (turnip ? "turnip" : "system") + "\n" + stamp(c) + "\n" + (small ? "small" : "full") + "\n";
+        File fresh = null;
+        try {
+            fresh = File.createTempFile(".gpu-driver-", ".tmp", home);
+            java.nio.file.Files.write(fresh.toPath(), record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.move(fresh.toPath(), new File(home, DRIVER).toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             Log.w(TAG, "cannot record the GPU's driver", e);
+        } finally {
+            if (fresh != null) fresh.delete();
         }
     }
 
