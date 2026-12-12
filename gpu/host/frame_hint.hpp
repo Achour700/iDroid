@@ -91,6 +91,8 @@ class FrameHint {
   using SetThreads = int (*)(void* session, const pid_t* tids, size_t size);
 
   static constexpr int64_t kSecondNs = 1000000000;
+  static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
+  static constexpr int64_t kIdleGapNs = 250000000;
   static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
 
   static int64_t now_ns() {
@@ -112,12 +114,18 @@ class FrameHint {
         pending_.reset();
       }
       const int64_t now = now_ns();
-      if (use_hints && now - threads_at_ >= (refused_ ? 10 : 1) * kSecondNs)
-        update_threads(now, self, sample.present_tid, sample.period_ns);
+      // Leave headroom for scanout and the app's handoff when the compositor is in its trial.
+      const int64_t target = narrow_ ? sample.period_ns * 3 / 4 : sample.period_ns;
+      if (use_hints && (threads_at_ == 0 ||
+                        now - threads_at_ >= (refused_ ? 10 * kSecondNs : kThreadRefreshNs)))
+        update_threads(now, self, sample.present_tid, target);
       if (session_) {
-        if (sample.period_ns != target_ns_ && update_target_(session_, sample.period_ns) == 0)
-          target_ns_ = sample.period_ns;
-        report_(session_, sample.before_present_ns + sample.draw_ns);
+        if (target != target_ns_ && update_target_(session_, target) == 0) target_ns_ = target;
+        int64_t actual = sample.before_present_ns + sample.draw_ns;
+        if (narrow_ && last_report_at_ && now - last_report_at_ > kIdleGapNs)
+          actual = std::max(actual, 2 * target);
+        last_report_at_ = now;
+        report_(session_, actual);
       }
       note(now, sample);
     }
@@ -277,6 +285,7 @@ class FrameHint {
   SetThreads set_threads_ = nullptr;
   std::vector<int32_t> tids_;  // the session's
   int64_t threads_at_ = 0;     // when they were last read
+  int64_t last_report_at_ = 0;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   int64_t last_sample_ = 0;
