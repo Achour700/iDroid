@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:11:35 +0100
+Subject: [PATCH] Report pipeline cache loads and writes on demand
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/metal2vulkan-runtime/src/cache.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index 784988530109433f64f2b74df188c825c6b91c6e..eed0ffb7c5daf757e46807ebfc7dc5081d6e83d8 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -1687,6 +1687,11 @@ impl Caches {
+             // SAFETY: the data is what `vkGetPipelineCacheData` gave for a device of this header,
+             // whole, as its length and checksum show.
+             let seeded = data.and_then(|data| unsafe { make_cache(device, data) });
++            if std::env::var_os("M2V_CACHE_TIMING").is_some() {
++                eprintln!("metal2vulkan: pipeline cache load: {} bytes, {}",
++                          file.as_ref().map_or(0, Vec::len),
++                          if seeded.is_some() { "accepted" } else { "empty" });
++            }
+             match seeded {
+                 // SAFETY: the cache is the device's, and this thread's alone.
+                 Some(seeded) => unsafe { self.take_seeded(device, seeded, counters) },
+@@ -1889,6 +1894,9 @@ impl Caches {
+             return;
+         }
+         if write_whole(path, &[&frame(data), data]).is_ok() {
++            if std::env::var_os("M2V_CACHE_TIMING").is_some() {
++                eprintln!("metal2vulkan: pipeline cache write: {} bytes", 24 + len);
++            }
+             counters.cache_written(24 + len);
+             lock(&self.pipelines).written = size;
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]

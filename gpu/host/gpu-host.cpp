@@ -86,6 +86,8 @@
 #include "RgfxUserClientABI.hpp"
 
 #include "gpu_link.h"
+#include "gpu_submit_stats.h"
+#include "cpu_sample.h"
 
 #include "display_out.hpp"
 #include "frame_hint.hpp"
@@ -205,6 +207,7 @@ constexpr uint32_t kRecordMagic = 0x56444749;
 
 bool g_verbose = false;
 bool g_stats = false;  // timing counters, without copying and decoding submitted command buffers
+bool g_frame_samples = false;
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
@@ -317,7 +320,7 @@ struct Client {
   // A second's command buffers, for the log: how many completed, and the GPU's time for them.
   uint64_t gpu_buffers = 0, gpu_ns = 0, gpu_longest_ns = 0, gpu_first_ns = 0, gpu_last_ns = 0;
   std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls_noted;  // op << 32 | selector -> count, microseconds
-  std::map<uint32_t, uint64_t> submits_noted;  // -v: a Submit's message type -> count
+  idroid::gpulink::SubmitStats submits_noted;
   uint64_t refusal_cache_hits = 0;             // -v: cached pipeline refusals answered without posting
   std::chrono::steady_clock::time_point calls_since;
   // And what was in the command buffers it posted meanwhile: encoders by kind, draws, bytes.
@@ -786,11 +789,17 @@ class Host {
   void service_loop() {
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t serviced = 0;
+    std::chrono::steady_clock::time_point sampled_at;
     for (;;) {
       {
         std::unique_lock<std::mutex> hold(irq_lock_);
         irq_changed_.wait(hold, [&] { return raised_ != serviced; });
         serviced = raised_;
+      }
+      if (g_frame_samples && std::chrono::steady_clock::now() - sampled_at >= std::chrono::seconds(1)) {
+        sampled_at = std::chrono::steady_clock::now();
+        const int cpu = sched_getcpu();
+        say("frame cpu: completion-service tid=%d cpu=%d khz=%u", gettid(), cpu, idroid::cpu_frequency_khz(cpu));
       }
       for (;;) {
         uint64_t produced = load64(ring0_complete() + kProducer);
@@ -1242,7 +1251,11 @@ class Host {
             : 0;
     std::lock_guard<std::mutex> hold(lock_);
     if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
-    if (g_stats) note_call(c, rq.op, rq.selector, took);
+    if (g_stats) {
+      if (rq.op == gpulink::kMethod && rq.selector == kRgfxAccelMethodSubmit)
+        c.submits_noted.note(struct_in, rq.struct_in_size, took);
+      note_call(c, rq.op, rq.selector, took);
+    }
     return r;
   }
 
@@ -1271,9 +1284,7 @@ class Host {
       all += text;
       count += v.first, sum += v.second;
     }
-    if (!c.submits_noted.empty()) all += "; submits by type";
-    for (const auto& [type, n] : c.submits_noted) all += " " + std::to_string(type) + ":" + std::to_string(n);
-    c.submits_noted.clear();
+    const auto submit_timing = c.submits_noted.take();
     if (c.refusal_cache_hits) {
       all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
       c.refusal_cache_hits = 0;
@@ -1282,6 +1293,9 @@ class Host {
     all += asleep;
     say("calls: %s: %llu in %.2f s, %.1f ms here;%s", c.name.c_str(), (unsigned long long)count,
         std::chrono::duration<double>(now - c.calls_since).count(), sum / 1e3, all.c_str());
+    if (!submit_timing.empty())
+      say("submit timing: %s in %.2f s:%s", c.name.c_str(),
+          std::chrono::duration<double>(now - c.calls_since).count(), submit_timing.c_str());
     c.calls_noted.clear();
   }
 
@@ -1597,11 +1611,6 @@ class Host {
                  (type == RGFX_CMD_LIBRARY_FROM_REGION && last_library_chunk(struct_in, size)))
           reply_type = RGFX_EVT_COMPLETE;
         if (g_trace) note_texture(struct_in, size);
-        if (g_verbose) {
-          // For the client's `calls:` line: which messages still come one a call.
-          std::lock_guard<std::mutex> hold(lock_);
-          c.submits_noted[type]++;
-        }
         std::vector<uint8_t> reply;
         uint64_t seqno = 0;
         if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface)) {
@@ -2822,7 +2831,7 @@ class Host {
       clock_gettime(CLOCK_MONOTONIC, &ts);
       return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
     };
-    const uint64_t start_ns = g_frame_hint && since_ns && period_ns ? now_ns() : 0;
+    const uint64_t start_ns = (g_frame_hint || g_frame_samples) && since_ns && period_ns ? now_ns() : 0;
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
     const uint64_t seqno = post_present(surface);
@@ -2837,7 +2846,19 @@ class Host {
           (unsigned long long)presents_not_drawn_.load());
     copies_.erase(pending);
     hold.unlock();
-    if (drawn && start_ns) frame_hint_.report(since_ns, start_ns, now_ns(), period_ns);
+    if (drawn && start_ns) {
+      const uint64_t drawn_ns = now_ns();
+      if (g_frame_samples && since_ns <= start_ns) {
+        const int cpu = sched_getcpu();
+        say("frame sample: at=%llu before=%.3fms draw=%.3fms budget=%.3fms present_tid=%d cpu=%d",
+            (unsigned long long)drawn_ns, (start_ns - since_ns) / 1e6, (drawn_ns - start_ns) / 1e6,
+            period_ns / 1e6, gettid(), cpu);
+        const uint64_t second = drawn_ns / 1000000000;
+        if (sampled_present_second_.exchange(second, std::memory_order_relaxed) != second)
+          say("frame cpu: present tid=%d cpu=%d khz=%u", gettid(), cpu, idroid::cpu_frequency_khz(cpu));
+      }
+      if (g_frame_hint) frame_hint_.report(since_ns, start_ns, drawn_ns, period_ns);
+    }
     return kIOReturnSuccess;
   }
 
@@ -3012,6 +3033,7 @@ class Host {
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
   FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  std::atomic<uint64_t> sampled_present_second_{0};
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
   std::map<uint64_t, bool> copies_;  // one entry per caller waiting for its own draw
@@ -3111,6 +3133,8 @@ int main(int argc, char** argv) {
       g_verbose = true;
     } else if (!strcmp(argv[arg], "--stats")) {
       g_stats = true;
+    } else if (!strcmp(argv[arg], "--frame-samples")) {
+      g_frame_samples = true;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
     } else if (!strcmp(argv[arg], "--require-display")) {
@@ -3154,6 +3178,7 @@ int main(int argc, char** argv) {
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
             "  --stats          report CPU call and GPU completion timings without decoding submitted commands\n"
+            "  --frame-samples  report each swap's two measured stages and sample render thread placement\n"
             "  -v               --stats, with verbose logs and the draw counts of submitted commands\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"

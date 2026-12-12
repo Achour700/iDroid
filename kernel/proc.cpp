@@ -15,6 +15,8 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
@@ -45,6 +47,7 @@ namespace {
 
 namespace d = idroid::darwin;
 constexpr int kMaxProcs = 512;
+constexpr size_t kIsaKinds = static_cast<size_t>(IsaTrap::Count);
 
 pid_t fork_guest() {
   battery::before_fork();
@@ -78,6 +81,7 @@ struct Proc {
   bool task_gone;                 // its task (port space) has been destroyed
   bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
   char container[512];            // sandbox data container path, if containerized
+  uint64_t isa_traps;             // successful ISA traps in the current sample interval
 };
 
 struct Table {
@@ -85,6 +89,7 @@ struct Table {
   std::atomic<uint32_t> events;  // bumped on every exec, fork and exit (EVFILT_PROC)
   void* slots[8];                // shared kernel objects other modules keep (by name below)
   int32_t next_pid;
+  uint64_t isa_totals[kIsaKinds];
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
@@ -232,6 +237,51 @@ void init_first(int32_t pid) {
 }
 
 int32_t self_pid() { return self().pid; }
+
+void note_isa_trap(IsaTrap trap) {
+  __atomic_fetch_add(&g->isa_totals[static_cast<size_t>(trap)], 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&self().isa_traps, 1, __ATOMIC_RELAXED);
+}
+
+void start_isa_stats() {
+  pthread_t reporter;
+  int error = create_host_thread(&reporter, nullptr, [](void*) -> void* {
+    constexpr const char* names[] = {"cntfrq", "cntpct", "cntvct", "fjcvtzs", "pacga", "ldraa", "address-pac", "ldapr"};
+    static_assert(std::size(names) == kIsaKinds);
+    struct Active { uint64_t count; char name[17]; };
+    for (;;) {
+      sleep(1);
+      std::array<Active, 5> top{};
+      {
+        shm::Hold h(g->lock);
+        for (auto& p : g->procs) {
+          if (!p.used) continue;
+          const uint64_t count = __atomic_exchange_n(&p.isa_traps, 0, __ATOMIC_RELAXED);
+          if (count <= top.back().count) continue;
+          Active sample{count, {}};
+          memcpy(sample.name, p.comm, sizeof sample.name);
+          top.back() = sample;
+          std::sort(top.begin(), top.end(), [](const Active& a, const Active& b) { return a.count > b.count; });
+        }
+      }
+      char detail[320] = {};
+      size_t used = 0;
+      uint64_t total = 0;
+      for (size_t i = 0; i < kIsaKinds; ++i) {
+        uint64_t count = __atomic_exchange_n(&g->isa_totals[i], 0, __ATOMIC_RELAXED);
+        total += count;
+        if (count) used += snprintf(detail + used, sizeof detail - used, " %s=%llu", names[i], (unsigned long long)count);
+      }
+      char programs[224] = {};
+      used = 0;
+      for (const auto& p : top)
+        if (p.count) used += snprintf(programs + used, sizeof programs - used, " %s=%llu", p.name, (unsigned long long)p.count);
+      logf("isa traps: %llu in 1 s;%s; top live slots:%s", (unsigned long long)total, detail, programs);
+    }
+  }, nullptr);
+  if (error == 0) pthread_detach(reporter);
+  else logf("isa traps: cannot start reporter (error %d)", error);
+}
 
 std::atomic<uint32_t>* events_word() { return g ? &g->events : nullptr; }
 

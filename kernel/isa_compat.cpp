@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "log.h"
+#include "proc.h"
 #include "vm.h"
 
 namespace idroid::isa_compat {
@@ -234,28 +235,34 @@ bool emulate(ucontext_t* uc) {
   memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
   // Before the feature flags: a host that has all of JSCVT, PAuth and RCpc still traps these.
   const uint32_t op = insn & 0xffffffe0u;
+  const auto accounted = [](bool emulated, proc::IsaTrap trap) {
+    if (emulated && log_on(Log::kIsa)) proc::note_isa_trap(trap);
+    return emulated;
+  };
   if (op == 0xd53be000u ||  // mrs xN, CNTFRQ_EL0
       op == 0xd53be020u ||  // mrs xN, CNTPCT_EL0
       op == 0xd53be040u) {  // mrs xN, CNTVCT_EL0
     const unsigned rt = insn & 31;
     if (rt != 31) m.regs[rt] = op == 0xd53be000u ? host_frequency() : host_counter();
     m.pc += 4;
-    return true;
+    return accounted(true, op == 0xd53be000u ? proc::IsaTrap::Cntfrq :
+                            op == 0xd53be020u ? proc::IsaTrap::Cntpct : proc::IsaTrap::Cntvct);
   }
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc) return false;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
-    return jscvt(m, insn);
+    return accounted(jscvt(m, insn), proc::IsaTrap::Fjcvtzs);
   if (g_generic_pac && (insn & 0xffe0fc00u) == 0x9ac03000u) {
     const unsigned rd = insn & 31;
     const unsigned rn = (insn >> 5) & 31;
     const unsigned rm = (insn >> 16) & 31;
     if (rd != 31) m.regs[rd] = generic_code(rn == 31 ? 0 : m.regs[rn], rm == 31 ? m.sp : m.regs[rm]);
     m.pc += 4;
-    return true;
+    return accounted(true, proc::IsaTrap::Pacga);
   }
   if (g_rcpc && (insn & 0x3ffffc00u) == 0x38bfc000u)
-    return ldapr(m, insn);
-  return g_address_pac && address_pac(m, insn);
+    return accounted(ldapr(m, insn), proc::IsaTrap::Ldapr);
+  return accounted(g_address_pac && address_pac(m, insn),
+                   (insn & 0xff200400u) == 0xf8200400u ? proc::IsaTrap::Ldraa : proc::IsaTrap::AddressPac);
 }
 
 }  // namespace idroid::isa_compat

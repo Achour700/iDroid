@@ -59,6 +59,7 @@ final class Kernel {
             ++generation;  // a watcher of the last boot's end belongs to that one, not this
         }
         File home = home(c);
+        logCpuCapacities();
         java.util.List<String> extra = lines(new File(home, "ikernel.args"));
         Integer override = overridePort(extra);
         int port = override != null ? override : freePorts();
@@ -112,6 +113,25 @@ final class Kernel {
             Log.e(TAG, "cannot start ikernel", e);
             return State.FAILED;
         }
+    }
+
+    private static void logCpuCapacities() {
+        String soc = android.os.Build.VERSION.SDK_INT >= 31 ? android.os.Build.SOC_MODEL : "unknown";
+        StringBuilder capacities = new StringBuilder();
+        File sysfs = new File("/sys/devices/system/cpu");
+        File[] cores = sysfs.listFiles((dir, name) -> name.matches("cpu[0-9]+"));
+        if (cores != null) {
+            java.util.Arrays.sort(cores);
+            for (File core : cores) {
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.FileReader(new File(core, "cpu_capacity")))) {
+                    capacities.append(' ').append(core.getName()).append('=').append(reader.readLine());
+                } catch (IOException | SecurityException ignored) {
+                    capacities.append(' ').append(core.getName()).append("=unavailable");
+                }
+            }
+        }
+        Log.i(TAG, "SoC " + soc + "; CPU capacity:" + (capacities.length() == 0 ? " unavailable" : capacities));
     }
 
     /**

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:11:35 +0100
+Subject: [PATCH] Report first-use pipeline waits on demand
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/reims-vgpu/src/graphics/compile.rs | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
+index 110e305b7e46dadac5ec3dbcb4ec45a6d427043f..de783eb89944f42c4ed9b732d745a7d700b69bb2 100644
+--- a/crates/reims-vgpu/src/graphics/compile.rs
++++ b/crates/reims-vgpu/src/graphics/compile.rs
+@@ -915,12 +915,22 @@ impl Pending {
+     /// Waits, on a command buffer's lane, until none of the pipelines `named` is pending and not
+     /// cancelled, or the device's reset begins ([`Self::resetting`]).
+     pub(crate) fn wait_on_lane(&self, named: &[u64]) {
++        static TIMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        let timing = *TIMING.get_or_init(|| std::env::var_os("REIMS_VGPU_FIRST_USE_TIMING").is_some());
++        let began = timing.then(std::time::Instant::now);
+         let mut ids = self.ids.lock();
++        let mut waited = false;
+         while self.resetting.load(Ordering::Acquire) == 0
+             && named.iter().any(|&id| uncancelled(&ids, id))
+         {
++            waited = true;
+             self.done.wait(&mut ids);
+         }
++        drop(ids);
++        if let Some(began) = began.filter(|_| waited) {
++            eprintln!("reims-vgpu: first-use wait: {:.3}ms, {} pending pipeline IDs",
++                      began.elapsed().as_secs_f64() * 1e3, named.len());
++        }
+     }
+ }
+ 

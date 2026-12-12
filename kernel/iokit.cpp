@@ -26,6 +26,7 @@
 #include "battery.h"
 #include "commpage.h"
 #include "gpu.h"
+#include "cpu_sample.h"
 #include "hostlink.h"
 #include "iosurface.h"
 #include "ipc.h"
@@ -1158,6 +1159,8 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
   logf("frames: %llu swaps in %llu ms; behind others %llu ms, for the picture %llu ms each (longest %llu);%s",
        (unsigned long long)shown, (unsigned long long)(now - since), (unsigned long long)(queued / shown),
        (unsigned long long)(waited / shown), (unsigned long long)longest, each);
+  const int cpu = sched_getcpu();
+  logf("frame cpu: swap tid=%d cpu=%d khz=%u", gettid(), cpu, cpu_frequency_khz(cpu));
   each_len = 0, each[0] = 0;
   since = now, shown = queued = waited = longest = 0;
 }

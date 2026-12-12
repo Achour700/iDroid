@@ -16,6 +16,11 @@ namespace idroid::proc {
 void init_first(int32_t pid);
 int32_t self_pid();
 
+enum class IsaTrap { Cntfrq, Cntpct, Cntvct, Fjcvtzs, Pacga, Ldraa, AddressPac, Ldapr, Count };
+// In the SIGILL handler: relaxed, lock-free counters only. Reporting runs on a host thread.
+void note_isa_trap(IsaTrap trap);
+void start_isa_stats();
+
 // A kernel object shared by every process, created in the first one (names are fixed in
 // proc.cpp: "personas").
 void* shared_slot(const char* name, size_t size);

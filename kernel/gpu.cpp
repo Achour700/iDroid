@@ -20,6 +20,7 @@
 #include <new>
 
 #include "gpu_link.h"
+#include "gpu_submit_stats.h"
 #include "iosurface.h"
 #include "log.h"
 #include "shm.h"
@@ -590,17 +591,25 @@ int32_t method(uint32_t type, uint32_t selector, const std::vector<uint64_t>& in
     const uint64_t us = static_cast<uint64_t>((t1.tv_sec - t0.tv_sec) * 1000000ll + (t1.tv_nsec - t0.tv_nsec) / 1000);
     static std::mutex note_lock;
     static uint64_t since_us = 0, calls = 0, calls_us = 0, submits = 0, submits_us = 0, longest_us = 0;
+    static gpulink::SubmitStats submit_stats;
     std::lock_guard<std::mutex> hold(note_lock);
     const uint64_t now_us = static_cast<uint64_t>(t1.tv_sec) * 1000000ull + static_cast<uint64_t>(t1.tv_nsec) / 1000;
     if (selector != 0x107) {
       if (!since_us) since_us = now_us;
       ++calls, calls_us += us;
-      if (selector == 0x105) ++submits, submits_us += us;
+      if (selector == 0x105) {
+        ++submits;
+        submits_us += us;
+        submit_stats.note(struct_in.data(), struct_in.size(), us);
+      }
       if (us > longest_us) longest_us = us;
       if (now_us - since_us >= 1000000) {
         logf("gpu calls: %llu in %llu ms took %.1f ms (longest %.1f); of them %llu creates and destroys, %.1f ms",
              (unsigned long long)calls, (unsigned long long)((now_us - since_us) / 1000), calls_us / 1e3,
              longest_us / 1e3, (unsigned long long)submits, submits_us / 1e3);
+        if (submits)
+          logf("gpu submit timing: %s in %llu ms:%s", g_exe_path, (unsigned long long)((now_us - since_us) / 1000),
+               submit_stats.take().c_str());
         since_us = now_us, calls = calls_us = submits = submits_us = longest_us = 0;
       }
     }
