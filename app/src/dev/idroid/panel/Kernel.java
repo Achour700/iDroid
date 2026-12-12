@@ -252,6 +252,11 @@ final class Kernel {
         Gpu.setTrialDiagnostics(c, enabled);
     }
 
+    static synchronized void changeTrialPipelineAnswers(Context c, boolean enabled) {
+        stopForRestart(c);
+        Gpu.setTrialPipelineAnswers(c, enabled);
+    }
+
     private static void stopForRestart(Context c) {
         if (process == null) panelPort = savedPort(c);
         killAll();

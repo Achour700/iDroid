@@ -150,6 +150,9 @@
     <string name="settings_trial_diagnostics_off">关闭</string>
     <string name="settings_trial_diagnostics_enable">重启 iOS，并在分享日志时包含帧、GPU 和 CPU 耗时。诊断会产生一些额外开销。</string>
     <string name="settings_trial_diagnostics_disable">重启 iOS 并恢复常规日志。</string>
+    <string name="settings_trial_pipeline_answers">管线结果缓存</string>
+    <string name="settings_trial_pipeline_answers_enable">在 GPU 准备新管线时复用之前的管线结果。iOS 将重启并保留已安装的系统与数据。</string>
+    <string name="settings_trial_pipeline_answers_disable">按常规方式创建管线，重启 iOS 并保留已安装的系统与数据。</string>
     <string name="settings_gpu_compositor_warning">尝试用 GPU 合成屏幕。iOS 会重启，并保留已安装的系统和数据。如果持续黑屏，请在 Android 桌面长按 ARM Guest Lab，打开设置，将此选项切回自动屏幕渲染。</string>
     <string name="settings_gpu_compositor_restart">使用自动屏幕渲染重启 iOS。已安装的系统和数据会保留。</string>
     <string name="settings_feedback">反馈问题</string>

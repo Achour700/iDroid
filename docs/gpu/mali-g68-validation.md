@@ -13,6 +13,16 @@ single wall-clock interval. The trace has 11 camera breakpoints across four
 guest process IDs and 12 widget breakpoints across four extensions. It contains
 no chronod startup status and does not establish whether the ISP was usable.
 
+Test 6 at 60 Hz recorded 316 successful swaps to the host window copy. The
+median was 38.8 ms, p95 89.7 ms and the maximum 267.8 ms. Of those samples,
+225 exceeded 16.7 ms. The p95 before present was 85.1 ms, and the p95 of host
+draw alone was 11.0 ms. The median of interval medians was 44.4 ms. This
+capture and Test 5 used different sessions and cannot establish a speedup.
+Render pipelines accounted for 4.29 s of the 5.37 s summed across `0x105`
+calls. Backboardd alone spent 3.94 s making render pipelines. The CPU counter
+recorded 97.1 million emulated instructions, 69.8 million address PAC and
+27.3 million PACGA. Those counts do not measure handler wall time.
+
 ## Capture on a phone
 
 Keep the wallpaper, Home pages, app contents, Android refresh policy and starting
@@ -22,6 +32,18 @@ select **GPU trial refresh rate → 60 Hz**. A new small-floor trial starts at 3
 Android may choose a physical display mode other than the guest's cadence.
 The **Frame timing diagnostics** row enables frame samples and SIGILL counters
 without ADB. Run the same screen gestures and export **Share logs** either way.
+
+Test 7 adds **Pipeline answer cache** in the trial. Start with it off, then
+enable it at the same refresh rate and repeat the workload twice with a restart
+between runs. The first run populates the device's reflection cache. The
+second run should report seeded entries in `pipeline answers: enabled`.
+The host still submits every create to the device. A matching reflection lets
+the bundle proceed, with the create's own answer taken on demand via selector
+`0x7`. Check the `shared`, `local` and `shared fallback` counts, `0x7` time and
+first-use waits alongside `0x105` time, before-present p95 and frame p95. A
+shorter Submit call alone cannot show that frames are faster. This cache is
+independent of the Vulkan driver pipeline cache. The same test can be enabled
+via `--shared-pipeline-answers` in `gpu-host.args` when using ADB.
 
 Use ADB from this checkout, selecting the phone with `ANDROID_SERIAL` if needed.
 Save existing `files/ikernel.args`, `files/gpu-host.args` and

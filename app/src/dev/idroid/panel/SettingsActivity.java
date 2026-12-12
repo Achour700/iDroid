@@ -164,6 +164,10 @@ public final class SettingsActivity extends Activity {
                 row(g, getString(R.string.settings_trial_diagnostics),
                         getString(diagnostics ? R.string.settings_trial_diagnostics_on : R.string.settings_trial_diagnostics_off),
                         v -> changeTrialDiagnostics(!diagnostics));
+                boolean pipelineAnswers = Gpu.trialPipelineAnswers(this);
+                row(g, getString(R.string.settings_trial_pipeline_answers),
+                        getString(pipelineAnswers ? R.string.settings_trial_diagnostics_on : R.string.settings_trial_diagnostics_off),
+                        v -> changeTrialPipelineAnswers(!pipelineAnswers));
             }
         }
         g = group(null);
@@ -217,6 +221,21 @@ public final class SettingsActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) ->
                         restartGuest(() -> Kernel.changeTrialDiagnostics(getApplicationContext(), enabled)))
+                .show();
+    }
+
+    private void changeTrialPipelineAnswers(boolean enabled) {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_trial_pipeline_answers)
+                .setMessage(enabled ? R.string.settings_trial_pipeline_answers_enable
+                        : R.string.settings_trial_pipeline_answers_disable)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        restartGuest(() -> Kernel.changeTrialPipelineAnswers(getApplicationContext(), enabled)))
                 .show();
     }
 

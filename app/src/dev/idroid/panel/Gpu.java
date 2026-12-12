@@ -55,6 +55,7 @@ final class Gpu {
     private static final String TRY_GPU_COMPOSITOR = "try-gpu-compositor";
     private static final String TRIAL_REFRESH = "trial-refresh-hz";
     private static final String TRIAL_DIAGNOSTICS = "trial-diagnostics";
+    private static final String TRIAL_PIPELINE_ANSWERS = "trial-pipeline-answers";
     static final int[] TRIAL_REFRESH_RATES = {30, 45, 60};
 
     static boolean tryGpuCompositor(Context c) {
@@ -82,6 +83,14 @@ final class Gpu {
 
     static void setTrialDiagnostics(Context c, boolean enabled) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(TRIAL_DIAGNOSTICS, enabled).apply();
+    }
+
+    static boolean trialPipelineAnswers(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRIAL_PIPELINE_ANSWERS, false);
+    }
+
+    static void setTrialPipelineAnswers(Context c, boolean enabled) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(TRIAL_PIPELINE_ANSWERS, enabled).apply();
     }
 
     /**
@@ -131,6 +140,8 @@ final class Gpu {
                     if (tryDisplay && !appsOnly && trialDiagnostics(c))
                         Collections.addAll(cmd, "--frame-samples",
                                 "--env", "REIMS_VGPU_FIRST_USE_TIMING=1", "--env", "M2V_CACHE_TIMING=1");
+                    if (tryDisplay && !appsOnly && trialPipelineAnswers(c))
+                        cmd.add("--shared-pipeline-answers");
                 } else cmd.addAll(flags);
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
