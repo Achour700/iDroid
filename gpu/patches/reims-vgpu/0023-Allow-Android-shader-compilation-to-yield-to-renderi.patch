@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:12:36 +0100
+Subject: [PATCH] Allow Android shader compilation to yield to rendering
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ .../reims-vgpu-vulkan/src/os/compile_helper/linux.rs |  7 +++++++
+ crates/reims-vgpu/src/graphics/compile.rs            | 12 ++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs b/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs
+index fa223f20b8366247836175b1d430477eb1c3b083..d7884126459aa5bf1c3e6565c5a009df87d744ce 100644
+--- a/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/compile_helper/linux.rs
+@@ -16,6 +16,8 @@ pub(super) use super::unix::{
+ pub(super) fn prepare(command: &mut Command) {
+     let parent = libc::pid_t::try_from(std::process::id()).unwrap_or(0);
+     let signal = libc::c_ulong::from(libc::SIGKILL.unsigned_abs());
++    #[cfg(target_os = "android")]
++    let background = std::env::var_os("REIMS_VGPU_BACKGROUND_COMPILE").is_some();
+     // SAFETY: the closure runs in the child between its fork and its exec, and calls only prctl
+     // and getppid, which are async-signal-safe; its errors allocate nothing.
+     unsafe {
+@@ -27,6 +29,11 @@ pub(super) fn prepare(command: &mut Command) {
+             if libc::getppid() != parent {
+                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
+             }
++            #[cfg(target_os = "android")]
++            if background {
++                // In the child only, before the driver can start its own worker threads.
++                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
++            }
+             Ok(())
+         });
+     }
+diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
+index de783eb89944f42c4ed9b732d745a7d700b69bb2..ce45fbac87cff2aabf1f00fd69da2a6859f2d0fe 100644
+--- a/crates/reims-vgpu/src/graphics/compile.rs
++++ b/crates/reims-vgpu/src/graphics/compile.rs
+@@ -451,6 +451,10 @@ impl CompilePool {
+         let threads = std::thread::available_parallelism()
+             .map_or(2, |n| n.get())
+             .clamp(2, MAX_THREADS);
++        #[cfg(target_os = "android")]
++        let threads = std::env::var("REIMS_VGPU_COMPILE_THREADS")
++            .ok().and_then(|value| value.parse::<usize>().ok())
++            .map_or(threads, |limit| limit.clamp(2, threads));
+         CompilePool::with_threads(threads, now)
+     }
+ 
+@@ -480,6 +484,14 @@ impl CompilePool {
+                 .name(format!("{THREAD_PREFIX}{i}"))
+                 .spawn(move || {
+                     reims_vgpu_vulkan::pacing::name_this_thread();
++                    #[cfg(target_os = "android")]
++                    if std::env::var_os("REIMS_VGPU_BACKGROUND_COMPILE").is_some() {
++                        // SAFETY: Linux applies the priority to the calling thread.
++                        let error = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 5) };
++                        if error != 0 {
++                            log::warn!("compile worker priority unchanged: {}", std::io::Error::last_os_error());
++                        }
++                    }
+                     while let Some(queued) = next_compile(&shared) {
+                         #[cfg(test)]
+                         gate.pass();
