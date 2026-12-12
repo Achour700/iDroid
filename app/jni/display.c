@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -58,6 +59,8 @@ static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the su
 static int g_shown = 1;                       // the panel is on
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
 static int64_t g_frames;                      // frames the host has sent, all told
+static int g_track_frame_timing;
+static int64_t g_frame_at, g_frame_interval;  // BOOTTIME, sampled only while the overlay is enabled
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
@@ -278,6 +281,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
                   uint32_t flags) {
   if (!g_layer) return;
   ASurfaceTransaction* t = ASurfaceTransaction_create();
+  const int first = buffer && !g_on_screen;
   if (buffer) {
     SetBufferWithRelease set = buffer_release_api();
     if (set) {
@@ -295,18 +299,22 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
       ++g_layer->holds;
       ASurfaceTransaction_setOnComplete(t, shown, on_complete);
     }
-    ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    ARect source = {0, 0, (int32_t)width, (int32_t)height};
-    ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
-    if (g_width > 0 && g_height > 0)
+    if (first) {
+      ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+      ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+    }
+    const int resized = width != g_frame_width || height != g_frame_height;
+    if ((first || resized) && g_width > 0 && g_height > 0) {
+      ARect source = {0, 0, (int32_t)width, (int32_t)height};
+      ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+    }
     g_on_screen = 1;
     g_on_screen_seq = seq;
-    if (width != g_frame_width || height != g_frame_height) g_size_changed = 1;
+    if (resized) g_size_changed = 1;
     g_frame_width = width, g_frame_height = height;
   }
-  set_shown(t);
-  ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+  if (first || !buffer) set_shown(t);
   set_rate(t);
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
@@ -325,7 +333,7 @@ static void tell_frame_size(void) {
   JNIEnv* env = NULL;
   if (!g_vm || !g_display_link || !g_on_frame_size) return;
   if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
-    if ((*g_vm)->AttachCurrentThread(g_vm, (void**)&env, NULL) != JNI_OK) return;
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return;
     (*env)->CallStaticVoidMethod(env, g_display_link, g_on_frame_size);
     (*g_vm)->DetachCurrentThread(g_vm);
     return;
@@ -408,6 +416,14 @@ static void serve(int fd) {
       if (b && g_layer) {
         ++g_frames;
         apply(b->buffer, b->width, b->height, fence, p.c, p.d);
+        if (g_track_frame_timing) {
+          struct timespec ts;
+          if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+            const int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+            g_frame_interval = g_frame_at ? now - g_frame_at : 0;
+            g_frame_at = now;
+          }
+        }
         resized = g_size_changed;
         g_size_changed = 0;
         pthread_mutex_unlock(&g_lock);
@@ -511,6 +527,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
   }
   g_rate_set = 0;  // a new layer has no rate yet
   g_on_screen = 0;
+  g_frame_at = g_frame_interval = 0;
   send_showing();
   if (!g_started) {
     g_started = 1;
@@ -588,6 +605,25 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_trackFrameTimingNative(JNIEnv* env, jclass cls,
+                                                                                jboolean track) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  g_track_frame_timing = track;
+  g_frame_at = g_frame_interval = 0;
+  pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_frameTimingNative(JNIEnv* env, jclass cls,
+                                                                           jlongArray sample, jint offset) {
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  const jlong values[3] = {g_frames, g_frame_at, g_frame_interval};
+  pthread_mutex_unlock(&g_lock);
+  (*env)->SetLongArrayRegion(env, sample, offset, 3, values);
 }
 
 // The size of the picture the host's frames carry, as the last one said it, in one read: width

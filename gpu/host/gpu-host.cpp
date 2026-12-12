@@ -329,6 +329,7 @@ struct Client {
   uint64_t deferred_pipeline_posts = 0;
   uint64_t shared_pipeline_posts = 0;
   uint64_t shared_pipeline_fallbacks = 0;
+  uint64_t keyed_pipeline_replies = 0;
   std::chrono::steady_clock::time_point calls_since;
   // And what was in the command buffers it posted meanwhile: encoders by kind, draws, bytes.
   uint64_t posted_buffers = 0, posted_bytes = 0, passes = 0, computes = 0, blits = 0, draws = 0, dispatches = 0;
@@ -1365,11 +1366,13 @@ class Host {
       all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
       c.refusal_cache_hits = 0;
     }
-    if (c.deferred_pipeline_posts || c.shared_pipeline_posts || c.shared_pipeline_fallbacks) {
+    if (c.deferred_pipeline_posts || c.shared_pipeline_posts || c.shared_pipeline_fallbacks || c.keyed_pipeline_replies) {
       all += "; pipeline answers shared " + std::to_string(c.shared_pipeline_posts) +
              ", local " + std::to_string(c.deferred_pipeline_posts) +
-             ", shared fallback " + std::to_string(c.shared_pipeline_fallbacks);
+             ", shared fallback " + std::to_string(c.shared_pipeline_fallbacks) +
+             ", keyed replies " + std::to_string(c.keyed_pipeline_replies);
       c.deferred_pipeline_posts = c.shared_pipeline_posts = c.shared_pipeline_fallbacks = 0;
+      c.keyed_pipeline_replies = 0;
     }
     if (!all.empty() && !asleep.empty()) all += ";";
     all += asleep;
@@ -1778,6 +1781,11 @@ class Host {
           RgfxPipelineReflection reflection = {};
           if (reply.size() >= sizeof reflection) {
             memcpy(&reflection, reply.data(), sizeof reflection);
+            if (g_stats && reply.size() >= SharedPipelines::kKeyedReplyBytes &&
+                (reflection.flags & RGFX_PIPELINE_REFLECT_KEYED)) {
+              std::lock_guard<std::mutex> hold(lock_);
+              c.keyed_pipeline_replies++;
+            }
             if (reflection.status != RGFX_PIPELINE_OK) {
               pipeline_refused(c.name, type, struct_in, size, reflection.status);
               if (refusal_key) {

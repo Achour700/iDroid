@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 12:47:04 +0100
+Subject: [PATCH] Persist pipeline answers for the Vulkan platform
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+---
+ .../src/rt_platform/device.rs                 | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index 5dae066d8b0975b73ad49a653586b8065844d91c..608f9cba9a66572f4fcefb2ea9462abba92cd704 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -2738,6 +2738,31 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+         true
+     }
+ 
++    fn pipeline_answers_identity(&self) -> Option<Vec<u8>> {
++        use metal2vulkan::cache::{ARTIFACT_FORMAT_VERSION, RUNTIME_VERSION, SEMANTICS_VERSION};
++
++        let raw = self.rt.raw();
++        // SAFETY: both handles belong to the live runtime and this query is read-only.
++        let properties = unsafe { raw.instance.get_physical_device_properties(raw.physical_device) };
++        let mut identity = b"reims-vgpu-vulkan-pipeline-answers-v1".to_vec();
++        identity.extend_from_slice(&self.rt.translator().profile().fingerprint());
++        identity.extend_from_slice(&properties.pipeline_cache_uuid);
++        for value in [
++            properties.vendor_id,
++            properties.device_id,
++            properties.driver_version,
++            properties.api_version,
++            SEMANTICS_VERSION,
++            ARTIFACT_FORMAT_VERSION,
++            RUNTIME_VERSION,
++        ] {
++            identity.extend_from_slice(&value.to_le_bytes());
++        }
++        #[cfg(target_os = "android")]
++        identity.push(u8::from(std::env::var_os("REIMS_VGPU_DEFER_RENDER").is_some()));
++        Some(identity)
++    }
++
+     /// [`buffer::of_desc`]'s: nil where Metal or rt refuses it, counted, the deallocator then
+     /// dropped unrun.
+     fn new_buffer(

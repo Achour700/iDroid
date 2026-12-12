@@ -150,6 +150,7 @@
     <string name="settings_trial_diagnostics_off">关闭</string>
     <string name="settings_trial_diagnostics_enable">重启 iOS，并在分享日志时包含帧、GPU 和 CPU 耗时。诊断会产生一些额外开销。</string>
     <string name="settings_trial_diagnostics_disable">重启 iOS 并恢复常规日志。</string>
+    <string name="settings_frame_overlay">帧率和帧间隔浮层</string>
     <string name="settings_trial_pipeline_answers">管线结果缓存</string>
     <string name="settings_trial_pipeline_answers_enable">在 GPU 准备新管线时复用之前的管线结果。iOS 将重启并保留已安装的系统与数据。</string>
     <string name="settings_trial_pipeline_answers_disable">按常规方式创建管线，重启 iOS 并保留已安装的系统与数据。</string>

@@ -96,6 +96,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // seen and when, and when the first after it came (0: none yet).
     private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
     private long linkFrames;           // guarded by lock: the ones the link brought
+    private boolean trackFrameTiming;  // guarded by lock
+    private long linkPresented, linkFrameAt, linkFrameInterval;
     // The host pictures' size the rectangle was made for (0 where it is not made for them: the
     // link's frames, a watch, no link). Main thread's; the link's reads it and posts back.
     private volatile long laidOutSize;
@@ -177,6 +179,23 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         onConnection(link, false);
     }
 
+    void trackFrameTiming(boolean track) {
+        synchronized (lock) {
+            trackFrameTiming = track;
+            linkFrameAt = linkFrameInterval = 0;
+        }
+        DisplayLink.trackFrameTiming(this, track);
+    }
+
+    void frameTiming(long[] sample) {
+        synchronized (lock) {
+            sample[0] = linkPresented;
+            sample[1] = linkFrameAt;
+            sample[2] = linkFrameInterval;
+        }
+        DisplayLink.frameTiming(sample, 3);
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -239,11 +258,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        boolean track;
         synchronized (lock) {
             surfaceReady = true;
             downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
+            track = trackFrameTiming;
         }
         DisplayLink.surface(this, holder.getSurface());
+        DisplayLink.trackFrameTiming(this, track);
         placeLayer();
         int hz = requestedHz;
         if (hz > 0) onRefreshRate(hz);
@@ -390,6 +412,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private void draw() {
+        draw(false);
+    }
+
+    private void draw(boolean newSoftwareFrame) {
         synchronized (drawLock) {  // the link's thread, the main one and a boot's all draw
             float alpha;
             boolean byFrame;
@@ -406,6 +432,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 if (!surfaceReady) return;
                 Canvas c = getHolder().lockHardwareCanvas();
                 if (c == null) return;
+                boolean drawnFrame = false;
                 try {
                     c.drawColor(Color.BLACK);
                     c.save();
@@ -423,12 +450,21 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         // The frames the link brings are under the animation, which fades off them;
                         // the GPU's layer is over it and fades in instead (placeLayer), the animation
                         // whole under it.
-                        if (frame != null && panelOn && shown > 0) c.drawBitmap(frame, null, screen, bitmapPaint);
+                        if (frame != null && panelOn && shown > 0) {
+                            c.drawBitmap(frame, null, screen, bitmapPaint);
+                            drawnFrame = true;
+                        }
                         if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
                     }
                     c.restore();
                 } finally {
                     getHolder().unlockCanvasAndPost(c);
+                }
+                if (newSoftwareFrame && drawnFrame && trackFrameTiming) {
+                    long now = SystemClock.elapsedRealtimeNanos();
+                    linkFrameInterval = linkFrameAt == 0 ? 0 : now - linkFrameAt;
+                    linkFrameAt = now;
+                    linkPresented++;
                 }
                 alpha = shown(SystemClock.uptimeMillis());
             }
@@ -587,7 +623,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());
-        draw();
+        draw(true);
     }
 
     @Override

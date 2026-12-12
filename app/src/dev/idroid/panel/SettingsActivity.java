@@ -171,6 +171,12 @@ public final class SettingsActivity extends Activity {
             }
         }
         g = group(null);
+        if (Kernel.hasFirmware(this)) {
+            boolean show = FrameOverlay.enabled(this);
+            row(g, getString(R.string.settings_frame_overlay),
+                    getString(show ? R.string.settings_trial_diagnostics_on : R.string.settings_trial_diagnostics_off),
+                    v -> { FrameOverlay.setEnabled(this, !show); go(Page.MAIN); });
+        }
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
@@ -185,7 +191,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         int current = Gpu.trialRefresh(this);
-        int[] rates = Gpu.TRIAL_REFRESH_RATES;
+        int[] rates = Gpu.trialRefreshRates(this);
         String[] labels = new String[rates.length];
         int selected = 0;
         for (int i = 0; i < rates.length; ++i) {
@@ -441,6 +447,9 @@ public final class SettingsActivity extends Activity {
         s.append("- Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         s.append("- ROM: ").append(Build.DISPLAY).append('\n');
         s.append("- Kernel: ").append(Setup.kernelRelease()).append('\n');
+        android.hardware.display.DisplayManager displays = c.getSystemService(android.hardware.display.DisplayManager.class);
+        android.view.Display screen = displays == null ? null : displays.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        if (screen != null) s.append("- Android display refresh while sharing: ").append(screen.getRefreshRate()).append(" Hz\n");
         s.append("- Memory: ").append(Setup.bytes(Setup.totalMemory(c))).append('\n');
         Setup.CpuCheck cpu = Setup.checkCpu();
         String missing = cpu.missingRequired;

@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -56,7 +57,8 @@ final class Gpu {
     private static final String TRIAL_REFRESH = "trial-refresh-hz";
     private static final String TRIAL_DIAGNOSTICS = "trial-diagnostics";
     private static final String TRIAL_PIPELINE_ANSWERS = "trial-pipeline-answers";
-    static final int[] TRIAL_REFRESH_RATES = {30, 45, 60};
+    private static final String CACHE_CHECKPOINTS = "M2V_IDLE_CACHE_CHECKPOINTS=1";
+    private static final int[] TRIAL_REFRESH_RATES = {30, 45, 60, 90, 120};
 
     static boolean tryGpuCompositor(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(TRY_GPU_COMPOSITOR, false);
@@ -69,8 +71,29 @@ final class Gpu {
 
     static int trialRefresh(Context c) {
         int hz = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(TRIAL_REFRESH, 30);
-        for (int rate : TRIAL_REFRESH_RATES) if (rate == hz) return hz;
-        return 30;
+        int[] rates = trialRefreshRates(c);
+        for (int rate : rates) if (rate == hz) return hz;
+        return hz > 60 ? rates[rates.length - 1] : 30;
+    }
+
+    static int[] trialRefreshRates(Context c) {
+        float fastest = fastestRefresh(c);
+        return Arrays.copyOf(TRIAL_REFRESH_RATES, fastest >= 119 ? 5 : fastest >= 89 ? 4 : 3);
+    }
+
+    private static float fastestRefresh(Context c) {
+        DisplayManager displays = c.getSystemService(DisplayManager.class);
+        Display display = displays != null ? displays.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        float fastest = 0;
+        if (display != null) {
+            Display.Mode current = display.getMode();
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight())
+                    fastest = Math.max(fastest, mode.getRefreshRate());
+            }
+        }
+        return fastest;
     }
 
     static void setTrialRefresh(Context c, int hz) {
@@ -126,6 +149,7 @@ final class Gpu {
                 boolean small = pass != 0;
                 boolean displayTrial = tryDisplay && pass == 1;
                 boolean appsOnly = small && !displayTrial;
+                boolean trial = tryDisplay && !appsOnly;
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
@@ -137,11 +161,13 @@ final class Gpu {
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) {
                     cmd.add("--stats");
-                    if (tryDisplay && !appsOnly && trialDiagnostics(c))
-                        Collections.addAll(cmd, "--frame-samples",
-                                "--env", "REIMS_VGPU_FIRST_USE_TIMING=1", "--env", "M2V_CACHE_TIMING=1");
-                    if (tryDisplay && !appsOnly && trialPipelineAnswers(c))
-                        cmd.add("--shared-pipeline-answers");
+                    if (trial) {
+                        Collections.addAll(cmd, "--narrow-frame-hint", "--env", CACHE_CHECKPOINTS);
+                        if (trialDiagnostics(c))
+                            Collections.addAll(cmd, "--frame-samples",
+                                    "--env", "REIMS_VGPU_FIRST_USE_TIMING=1", "--env", "M2V_CACHE_TIMING=1");
+                        if (trialPipelineAnswers(c)) cmd.add("--shared-pipeline-answers");
+                    }
                 } else cmd.addAll(flags);
                 // In phone apps-only mode, backboardd sends the CPU-composited frames
                 // over the panel link. This GPU host has no window to present into.
@@ -162,8 +188,7 @@ final class Gpu {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
                             + (displayTrial ? ", GPU display trial" : appsOnly ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip, small);
-                    List<String> o = options(c, home, small);
-                    if (displayTrial) Collections.addAll(o, "--refresh", String.valueOf(trialRefresh(c)));
+                    List<String> o = options(c, home, small, trial);
                     if (appsOnly) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
@@ -340,9 +365,10 @@ final class Gpu {
     static void checkpointCache(Context c) {
         File home = Kernel.home(c);
         File host = new File(c.getApplicationInfo().nativeLibraryDir, HOST);
+        boolean trial = Device.current(c) == Device.PHONE && tryGpuCompositor(c);
         new Thread(() -> {
-            if (!Kernel.lines(new File(home, "gpu-host.args")).contains("M2V_IDLE_CACHE_CHECKPOINTS=1"))
-                return;
+            List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+            if (!(flags.isEmpty() ? trial : flags.contains(CACHE_CHECKPOINTS))) return;
             try {
                 new ProcessBuilder(host.getPath(), "--checkpoint-cache", SOCKET).start().waitFor();
             } catch (IOException e) {
@@ -418,7 +444,7 @@ final class Gpu {
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
-    private static List<String> options(Context c, File home, boolean small) {
+    private static List<String> options(Context c, File home, boolean small, boolean trial) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         boolean smallPhone = small && Device.current(c) == Device.PHONE;
@@ -432,14 +458,15 @@ final class Gpu {
                 "RB_DISABLE_GPU", "CA_DISABLE_COMPUTE_BLUR", "CA_DISABLE_BACKDROP_COMPUTE"}) {
             if (!features.contains(gate)) Collections.addAll(o, "--guest-env", gate + "=1");
         }
-        // The small floor sets its rate at the call site for the display trial, or at
-        // Kernel.boot for the CPU-composited panel link.
+        if (trial) {
+            Collections.addAll(o, "--refresh", String.valueOf(trialRefresh(c)));
+            return o;
+        }
+        // Kernel.boot sets the rate for the CPU-composited phone panel link.
         if (smallPhone) return o;
-        // iOS draws as often as this screen refreshes at its fastest.
-        float fastest = 0;
-        Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-        if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
-        if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
+        // Request the fastest mode that the panel can use at its current resolution.
+        int fastest = Math.round(fastestRefresh(c));
+        if (fastest > 60) Collections.addAll(o, "--refresh", String.valueOf(fastest));
         return o;
     }
 

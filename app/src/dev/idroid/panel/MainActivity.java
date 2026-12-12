@@ -5,11 +5,13 @@ package dev.idroid.panel;
 import android.app.Activity;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -34,6 +36,7 @@ public final class MainActivity extends Activity {
     private float sentVolume = -1;   // what the phone last told iOS
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
+    private FrameOverlay frameOverlay;
     private HomeReady homeReady;
     private boolean watch;
     private Thread bootWatch;  // the boot's end, if this app process started it (watchBoot)
@@ -42,10 +45,18 @@ public final class MainActivity extends Activity {
     /** The watch's case around its panel, with the Digital Crown and the side button (WatchCase). */
     private WatchCase watchCase;
 
-    private android.view.View withWatchCase(PanelView panel) {
-        android.widget.FrameLayout all = new android.widget.FrameLayout(this);
+    private View panelContent() {
+        FrameLayout all = new FrameLayout(this);
         all.addView(panel);
-        all.addView(watchCase = new WatchCase(this, panel, () -> link));
+        if (watch) all.addView(watchCase = new WatchCase(this, panel, () -> link));
+        frameOverlay = new FrameOverlay(this, panel);
+        FrameLayout.LayoutParams overlay = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        float density = getResources().getDisplayMetrics().density;
+        overlay.topMargin = Math.round(density * 44);
+        overlay.setMarginEnd(Math.round(density * 12));
+        all.addView(frameOverlay, overlay);
         return all;
     }
 
@@ -78,7 +89,7 @@ public final class MainActivity extends Activity {
         watch = Device.current(this) == Device.WATCH;
         // The watch's system has no daemon of ours to say its face is up (PanelView waits instead).
         if (!watch) homeReady = new HomeReady(this, panel);
-        if (watch) setContentView(withWatchCase(panel)); else setContentView(panel);
+        setContentView(panelContent());
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
@@ -280,10 +291,12 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         applyImmersiveMode();
+        if (frameOverlay != null) frameOverlay.start();
     }
 
     @Override
     protected void onPause() {
+        if (frameOverlay != null) frameOverlay.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         super.onPause();

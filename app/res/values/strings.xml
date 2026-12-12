@@ -152,6 +152,9 @@
     <string name="settings_trial_diagnostics_off">Off</string>
     <string name="settings_trial_diagnostics_enable">Restart iOS and collect frame, GPU and CPU timing in Share logs. Diagnostics add some overhead.</string>
     <string name="settings_trial_diagnostics_disable">Restart iOS with regular logging.</string>
+    <string name="settings_frame_overlay">FPS and frame time overlay</string>
+    <string name="frame_overlay_readout">%1$d FPS · %2$.1f ms</string>
+    <string name="frame_overlay_idle">%1$d FPS · — ms</string>
     <string name="settings_trial_pipeline_answers">Pipeline answer cache</string>
     <string name="settings_trial_pipeline_answers_enable">Reuse previous pipeline answers while the GPU prepares new pipelines. iOS will restart with your installed system and data.</string>
     <string name="settings_trial_pipeline_answers_disable">Restart iOS with regular pipeline creation and keep your installed system and data.</string>

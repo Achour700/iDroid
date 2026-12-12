@@ -45,6 +45,27 @@ shorter Submit call alone cannot show that frames are faster. This cache is
 independent of the Vulkan driver pipeline cache. The same test can be enabled
 via `--shared-pipeline-answers` in `gpu-host.args` when using ADB.
 
+The first Test 7 run with the switch on has 674 frames at 60 Hz. Its p50 is
+29.3 ms and p95 is 94.4 ms. Render creates in backboardd took 2.07 s across 159
+calls. This is a separate workload from Test 6. The capture has zero seeded
+reflections or shared hits, 18 local deferrals and 168 shared fallbacks. Vulkan
+loaded an 8,230,044-byte driver cache. Test 7's Vulkan platform had no disk
+identity for reflection answers. Test 8 derives one from its translation
+profile, cache format versions and driver. It also lets first users of a made
+pipeline proceed before the cache write. Check `keyed replies` during the first
+run and `seeded` after restarting the same APK.
+
+Test 8's overlay counts new guest frames sent to Android for display. It
+reports FPS over the latest second and the most recent inter-frame interval,
+four times per second. It samples both the GPU surface and the software panel
+link. It can be turned off in **FPS and frame time overlay** independently of
+the logging. On panels that advertise the modes at the current resolution,
+the trial offers 90 Hz and 120 Hz. Android still controls its physical mode.
+Run the same motion at 60 Hz first and compare the warm traces before testing
+120 Hz. At 120 Hz the frame interval is 8.33 ms. The graphics trial also retries
+rejected frame hint sessions with fewer threads and enables idle Vulkan cache
+checkpoints.
+
 Use ADB from this checkout, selecting the phone with `ANDROID_SERIAL` if needed.
 Save existing `files/ikernel.args`, `files/gpu-host.args` and
 `files/gpu-enable-guest-features` before changing them.
