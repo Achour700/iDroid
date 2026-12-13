@@ -816,6 +816,14 @@ class Host {
 
   using SharedPipelines = RgfxSharedPipelines<256, 8>;
   using DeferredAnswers = RgfxDeferredAnswers<256, 64, kLifecycleReplyMax>;
+  struct DeferredRefusal {
+    uint32_t context;
+    uint64_t key;
+  };
+  struct DeferredPost {
+    uint64_t* sequence;
+    DeferredRefusal refusal;
+  };
 
   using SizeDescKey = std::array<uint8_t, sizeof(RgfxTextureDescriptor)>;
   struct SizeDescHash {
@@ -1015,11 +1023,18 @@ class Host {
               w.seeds_left--;
             }
           } else if (h.type == RGFX_EVT_PIPELINE_REFLECTION && (taken_ & RGFX_FEATURE_PIPELINE_KEYS)) {
+            auto pending = deferred_refusals_.find(h.seqno);
+            uint64_t refusal_key = 0;
+            if (pending != deferred_refusals_.end()) {
+              refusal_key = pending->second.key;
+              deferred_refusals_.erase(pending);
+            }
             bool refused = false;
             uint8_t key[SharedPipelines::kKeyBytes];
             if (deferred_pipeline_answers_.answer(h, bytes.data() + sizeof h, h.size - sizeof h,
                                                    &refused, key)) {
               shared_pipeline_answers_.answered(bytes.data(), h.size, refused ? key : nullptr);
+              remember_pipeline_refusal(refusal_key, bytes);
               replies_changed_.notify_all();
             }
           }
@@ -1097,7 +1112,7 @@ class Host {
   // posted all the same).
   template <typename Gone>
   int32_t post(std::vector<uint8_t> message, uint32_t reply_type, std::vector<uint8_t>* reply,
-               uint64_t* out_seqno, Gone gone, uint64_t* deferred_seqno = nullptr) {
+               uint64_t* out_seqno, Gone gone, const DeferredPost* deferred = nullptr) {
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t seqno;
     {
@@ -1135,7 +1150,13 @@ class Host {
         }
         waiters_.emplace(seqno, std::move(waiter));
       }
-      if (deferred_seqno) __atomic_store_n(deferred_seqno, seqno, __ATOMIC_RELEASE);
+      if (deferred) {
+        if (deferred->refusal.key) {
+          std::lock_guard<std::mutex> hold(lock_);
+          deferred_refusals_.emplace(seqno, deferred->refusal);
+        }
+        __atomic_store_n(deferred->sequence, seqno, __ATOMIC_RELEASE);
+      }
       store64(ring0_submit() + kProducer, produced_);
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
       if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
@@ -1234,6 +1255,22 @@ class Host {
     mix(message + skip, static_cast<size_t>(size - skip));
     *key = h ? h : 1;
     return true;
+  }
+
+  // Both immediate and deferred creates feed the same short-lived refusal cache. The caller
+  // holds lock_. A short or successful reflection cannot establish a refusal.
+  void remember_pipeline_refusal(uint64_t key, const std::vector<uint8_t>& reply) {
+    if (!key || reply.size() < sizeof(RgfxPipelineReflection)) return;
+    RgfxPipelineReflection reflection;
+    memcpy(&reflection, reply.data(), sizeof reflection);
+    if (reflection.status == RGFX_PIPELINE_OK) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (refused_pipelines_.size() >= 512) {
+      for (auto it = refused_pipelines_.begin(); it != refused_pipelines_.end();)
+        it = (now - it->second.at >= kRefusalCacheTtl) ? refused_pipelines_.erase(it) : ++it;
+      if (refused_pipelines_.size() >= 512) refused_pipelines_.clear();
+    }
+    refused_pipelines_[key] = {reply, now};
   }
 
   // A pipeline the device would not make: what draws with it stays blank or garbled (a
@@ -1366,7 +1403,11 @@ class Host {
     if (status != RGFX_STATUS_OK)
       say("context %u: its close was answered %u", c.context, status);
     std::lock_guard<std::mutex> hold(lock_);
-    if (taken_ & RGFX_FEATURE_PIPELINE_KEYS) deferred_pipeline_answers_.drop(c.context);
+    if (taken_ & RGFX_FEATURE_PIPELINE_KEYS) {
+      deferred_pipeline_answers_.drop(c.context);
+      for (auto it = deferred_refusals_.begin(); it != deferred_refusals_.end();)
+        it = it->second.context == c.context ? deferred_refusals_.erase(it) : ++it;
+    }
     rgfxIdChunksHand(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c, nullptr);
     blocks.swap(c.blocks);
     for (const auto& [offset, bytes] : blocks) give_block(offset, bytes);
@@ -1841,8 +1882,8 @@ class Host {
             }
           }
           if (slot >= 0) {
-            post(std::vector<uint8_t>(struct_in, struct_in + size), 0, nullptr, &out[0], gone,
-                 deferred_pipeline_answers_.seqnoOf(slot));
+            const DeferredPost pending{deferred_pipeline_answers_.seqnoOf(slot), {c.context, refusal_key}};
+            post(std::vector<uint8_t>(struct_in, struct_in + size), 0, nullptr, &out[0], gone, &pending);
             if (shared) {
               kept.header.seqno = out[0];
               struct_out = bytes_of(kept);
@@ -1905,16 +1946,8 @@ class Host {
             memcpy(&reflection, reply.data(), sizeof reflection);
             if (reflection.status != RGFX_PIPELINE_OK) {
               pipeline_refused(c.name, type, struct_in, size, reflection.status);
-              if (refusal_key) {
-                std::lock_guard<std::mutex> hold(lock_);
-                const auto now = std::chrono::steady_clock::now();
-                if (refused_pipelines_.size() >= 512) {
-                  for (auto it = refused_pipelines_.begin(); it != refused_pipelines_.end();)
-                    it = (now - it->second.at >= kRefusalCacheTtl) ? refused_pipelines_.erase(it) : ++it;
-                  if (refused_pipelines_.size() >= 512) refused_pipelines_.clear();
-                }
-                refused_pipelines_[refusal_key] = {reply, now};
-              }
+              std::lock_guard<std::mutex> hold(lock_);
+              remember_pipeline_refusal(refusal_key, reply);
             }
           }
         }
@@ -3140,10 +3173,10 @@ class Host {
       if (now > since_ns && g_frame_hint)
         frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
       if (g_frame_samples && entered >= since_ns)
-        say("frame sample: surface=%u period_us=%llu before_present_us=%llu draw_us=%llu total_us=%llu",
+        say("frame sample: surface=%u period_us=%llu before_present_us=%llu draw_us=%llu total_us=%llu at_us=%llu",
             surface, (unsigned long long)(period_ns / 1000),
             (unsigned long long)((entered - since_ns) / 1000), (unsigned long long)((now - entered) / 1000),
-            (unsigned long long)((now - since_ns) / 1000));
+            (unsigned long long)((now - since_ns) / 1000), (unsigned long long)(now / 1000));
     }
     return kIOReturnSuccess;
   }
@@ -3279,6 +3312,8 @@ class Host {
   std::map<uint64_t, Waiter> waiters_;
   SharedPipelines shared_pipeline_answers_;
   DeferredAnswers deferred_pipeline_answers_;
+  // A deferred command's sequence number maps to its context and refusal-cache key.
+  std::unordered_map<uint64_t, DeferredRefusal> deferred_refusals_;
   // Pipeline creates the device refused, by pipeline_refusal_key below: the reflection reply
   // bytes plus insertion time, replayed with a fresh seqno and current obj_id until
   // kRefusalCacheTtl elapses (so transient refusals such as sampler-index exhaustion recover).
