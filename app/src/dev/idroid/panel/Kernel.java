@@ -98,6 +98,8 @@ final class Kernel {
         }
         java.util.List<String> gpu = Gpu.start(c, home, display);
         cmd.addAll(gpu);
+        if (device == Device.PHONE && Gpu.frameDiagnostics(c))
+            java.util.Collections.addAll(cmd, "--log", "frames");
         if (device.ios() && gpu.isEmpty()) {
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
             // slist->end ()", push_surface, ogl-context.cpp, under

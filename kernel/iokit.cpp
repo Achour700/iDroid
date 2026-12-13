@@ -1315,9 +1315,10 @@ uint64_t frames_now_ns() {
 uint64_t frames_now_ms() { return frames_now_ns() / 1000000; }
 
 // --log frames: once a second while swaps come, how many were shown, and how long they stood
-// behind the swaps before them and then waited for their pictures (mean and longest).
-void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
-  static uint64_t since = 0, shown = 0, queued = 0, waited = 0, longest = 0, last_queued = 0, last_shown = 0;
+// in the queue, on their GPU events, and in the call delivering the picture.
+void frames_note(uint64_t queued_ms, uint64_t taken_ms, uint64_t ready_ms) {
+  static uint64_t since = 0, shown = 0, queued = 0, waited = 0, presented = 0, longest = 0;
+  static uint64_t last_queued = 0, last_shown = 0;
   // Each swap of the second as "a+b": the milliseconds from the swap before's SwapEnd to its
   // own, and from its own SwapEnd until it was shown; '<' before one given before the swap
   // before it was shown (the compositor a frame ahead of the display).
@@ -1327,19 +1328,20 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
   if (!since) since = now;
   ++shown;
   queued += taken_ms - queued_ms;
-  waited += now - taken_ms;
-  if (now - taken_ms > longest) longest = now - taken_ms;
+  waited += ready_ms - taken_ms;
+  presented += now - ready_ms;
+  longest = std::max(longest, now - queued_ms);
   if (each_len < 880)
     each_len += snprintf(each + each_len, sizeof each - each_len, " %s%llu+%llu", queued_ms < last_shown ? "<" : "",
                          (unsigned long long)(last_queued ? queued_ms - last_queued : 0),
                          (unsigned long long)(now - queued_ms));
   last_queued = queued_ms, last_shown = now;
   if (now - since < 1000) return;
-  logf("frames: %llu swaps in %llu ms; behind others %llu ms, for the picture %llu ms each (longest %llu);%s",
+  logf("frames: %llu swaps in %llu ms; queue %llu ms, GPU events %llu ms, present %llu ms (longest total %llu ms);%s",
        (unsigned long long)shown, (unsigned long long)(now - since), (unsigned long long)(queued / shown),
-       (unsigned long long)(waited / shown), (unsigned long long)longest, each);
+       (unsigned long long)(waited / shown), (unsigned long long)(presented / shown), (unsigned long long)longest, each);
   each_len = 0, each[0] = 0;
-  since = now, shown = queued = waited = longest = 0;
+  since = now, shown = queued = waited = presented = longest = 0;
 }
 
 void* show_swaps(void*) {
@@ -1370,14 +1372,16 @@ void* show_swaps(void*) {
       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
       continue;
     }
-    const uint64_t taken_ms = frames_now_ms();
+    const bool log_frames = log_on(Log::kFrames);
+    const uint64_t taken_ms = log_frames ? frames_now_ms() : 0;
     for (const SwapEvent& e : swap.waits)
       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
         ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
     bool copied = false;
+    const uint64_t ready_ms = log_frames ? frames_now_ms() : 0;
     if (swap.surface) present(swap.id, swap.surface, true, &copied, swap.queued_ns);
-    if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
+    if (log_frames) frames_note(swap.queued_ns / 1000000, taken_ms, ready_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
     shown = std::move(swap.signals);
