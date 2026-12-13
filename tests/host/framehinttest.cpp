@@ -230,6 +230,56 @@ void test_recreate_without_set_threads() {
         "without setThreads, recreate with the new full set");
 }
 
+struct AsyncReport {
+  std::mutex lock;
+  std::condition_variable changed;
+  std::thread::id caller = std::this_thread::get_id();
+  std::vector<int64_t> durations;
+  bool release = false;
+};
+
+AsyncReport* async_report;
+
+int blocked_report(void*, int64_t actual) {
+  auto& state = *async_report;
+  std::unique_lock<std::mutex> hold(state.lock);
+  state.durations.push_back(actual);
+  state.changed.notify_one();
+  if (state.durations.size() == 1)
+    state.changed.wait_for(hold, std::chrono::seconds(2), [&] { return state.release; });
+  return 0;
+}
+
+void test_async_report_coalesces() {
+  AsyncReport state;
+  async_report = &state;
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102, 103};
+  auto seams = test_seams();
+  seams.self = [] { return std::this_thread::get_id() == async_report->caller ? 101 : 103; };
+  seams.report = blocked_report;
+  {
+    FrameHint hint(seam_say, seams, &fake, true);
+    hint.report(1000000, 8000000);
+    {
+      std::unique_lock<std::mutex> hold(state.lock);
+      check(state.changed.wait_for(hold, std::chrono::seconds(2), [&] { return !state.durations.empty(); }),
+            "the worker sends the first report");
+    }
+    hint.report(2000000, 8000000);
+    hint.report(3000000, 8000000);
+    std::unique_lock<std::mutex> hold(state.lock);
+    check(state.durations.size() == 1, "the caller completes while the service is blocked");
+    state.release = true;
+    state.changed.notify_one();
+    check(state.changed.wait_for(hold, std::chrono::seconds(2), [&] { return state.durations.size() >= 2; }) &&
+              state.durations == std::vector<int64_t>({1000000, 3000000}),
+          "the worker reports the latest pending frame after the service returns");
+  }
+  check(fake.made == std::vector<std::vector<int32_t>>({{101, 102}}), "the hint session excludes its own worker");
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +290,7 @@ int main() {
   test_all_refused_is_not_retried();
   test_growth_after_a_session();
   test_recreate_without_set_threads();
+  test_async_report_coalesces();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

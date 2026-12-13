@@ -32,10 +32,9 @@
 // (kSurfaceLock) and at the block's release. No frame is copied to or from the pages.
 //
 // What it does not do yet, and answers kIOReturnUnsupported: pages blocks, the Shared pool and
-// Private blocks, scanouts, batches, deferred and shared pipeline answers,
-// shared textures, surface blocks that are copies (the three-input form), uncached blocks in
-// place, dormant blocks, a surface's seeds. The kext's own feature word says so, and the driver takes no other of the
-// device's features from bit 3.
+// Private blocks, scanouts, shared textures,
+// surface blocks that are copies (the three-input form), uncached blocks in place, dormant
+// blocks, and a surface's seeds. Deferred and shared pipeline answers are opt-in.
 //
 // The kext's rules it follows are those of reims-vgpu's guest/kext/src (RgfxAccelerator*.cpp),
 // and it builds that tree's plain headers.
@@ -79,11 +78,13 @@
 #include "reims_vgpu.h"
 
 #include "RgfxContextSlots.hpp"
+#include "RgfxDeferredAnswers.hpp"
 #include "RgfxFeatures.hpp"
 #include "RgfxIdChunks.hpp"
 #include "RgfxQueuePublish.hpp"
 #include "RgfxRegionSpans.hpp"
 #include "RgfxSharedEventPorts.hpp"
+#include "RgfxSharedPipelines.hpp"
 #include "RgfxSubmitGate.hpp"
 #include "RgfxUserClientABI.hpp"
 
@@ -209,6 +210,8 @@ bool g_verbose = false;
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
+bool g_shared_pipeline_answers = false;
+bool g_frame_samples = false;
 bool g_frame_hint = true;  // --no-frame-hint: no performance hint session (frame_hint.hpp)
 
 void say(const char* fmt, ...) {
@@ -428,6 +431,9 @@ struct Client {
   uint64_t gpu_buffers = 0, gpu_ns = 0, gpu_longest_ns = 0, gpu_first_ns = 0, gpu_last_ns = 0;
   std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls_noted;  // op << 32 | selector -> count, microseconds
   std::map<uint32_t, uint64_t> submits_noted;  // -v: a Submit's message type -> count
+  uint64_t deferred_pipeline_posts = 0;
+  uint64_t shared_pipeline_posts = 0;
+  uint64_t shared_pipeline_fallbacks = 0;
   uint64_t refusal_cache_hits = 0;             // -v: cached pipeline refusals answered without posting
   std::chrono::steady_clock::time_point calls_since;
   // And what was in the command buffers it posted meanwhile: encoders by kind, draws, bytes.
@@ -500,10 +506,12 @@ class Host {
                 read_reg(RGFX_REG_FEATURES_LO);
     features_ext_ = read_reg(RGFX_REG_FEATURES_EXT);
     write_reg(RGFX_REG_STATUS, RGFX_STATUS_RESET);
-    // The one feature from bit 3 this driver carries out (RgfxFeatures.hpp).
-    write_reg(RGFX_REG_DRIVER_FEATURES_LO,
-              static_cast<uint32_t>(features_ & RGFX_FEATURE_SHARED_EVENT_NAMES));
-    write_reg(RGFX_REG_DRIVER_FEATURES_HI, 0);
+    uint64_t wanted = RGFX_FEATURE_SHARED_EVENT_NAMES;
+    if (g_shared_pipeline_answers && (features_ & RGFX_FEATURE_PIPELINE_KEYS))
+      wanted |= RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS;
+    wanted &= features_;
+    write_reg(RGFX_REG_DRIVER_FEATURES_LO, static_cast<uint32_t>(wanted));
+    write_reg(RGFX_REG_DRIVER_FEATURES_HI, static_cast<uint32_t>(wanted >> 32));
     produced_ = load64(ring0_submit() + kProducer);
     consumed_ = load64(ring0_complete() + kConsumer);
     write_reg(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
@@ -538,6 +546,10 @@ class Host {
     say("surfaces: %s (surface RAM %llu MiB, linear textures' rows aligned to %u bytes)",
         surfaces_in_place_ ? "in place, cached" : "copied", (unsigned long long)(ram_size_ >> 20),
         info.version == RGFX_DEVICE_INFO_VERSION ? info.min_linear_alignment_bgra8 : 0);
+    if (g_shared_pipeline_answers) {
+      if (taken_ & RGFX_FEATURE_PIPELINE_KEYS) seed_pipeline_answers();
+      else say("pipeline answers: the device did not take keyed replies");
+    }
     perf_.apply_placement();
     return true;
   }
@@ -772,7 +784,12 @@ class Host {
     std::vector<uint8_t> reply;
     bool done;
     uint32_t sent_type = 0;  // the message's, for the dump
+    uint32_t seed_order = 0;
+    uint32_t seeds_left = 0;
   };
+
+  using SharedPipelines = RgfxSharedPipelines<256, 8>;
+  using DeferredAnswers = RgfxDeferredAnswers<256, 64, kLifecycleReplyMax>;
 
   using SizeDescKey = std::array<uint8_t, sizeof(RgfxTextureDescriptor)>;
   struct SizeDescHash {
@@ -827,6 +844,27 @@ class Host {
   void arm_control() {
     store32(ring0_complete() + kArmed, 1);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  }
+
+  void seed_pipeline_answers() {
+    if (taken_ & RGFX_FEATURE_PIPELINE_ANSWERS) {
+      // The first clients can start even when the device is slow to return its saved answers.
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      for (uint32_t first = 0; first < SharedPipelines::kSeeds; first += 64) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        RgfxPipelineAnswersQuery query = {};
+        query.header.type = RGFX_CMD_PIPELINE_ANSWERS;
+        query.first = first;
+        query.most = 64;
+        std::vector<uint8_t> reply;
+        const int32_t result = post(bytes_of(query), RGFX_EVT_COMPLETE, &reply, nullptr, [&] {
+          return std::chrono::steady_clock::now() >= deadline;
+        });
+        if (result != kIOReturnSuccess || status_of(reply) != query.most) break;
+      }
+    }
+    std::lock_guard<std::mutex> hold(lock_);
+    say("pipeline answers: enabled, seeded %u keyed reflections", shared_pipeline_answers_.size());
   }
 
   // The region's file: the library maps a memfd of its own and hands out the mapping alone,
@@ -937,10 +975,26 @@ class Host {
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
           std::lock_guard<std::mutex> hold(lock_);
           auto it = waiters_.find(h.seqno);
-          if (it != waiters_.end() && it->second.type == h.type) {
-            it->second.reply = std::move(bytes);
-            it->second.done = true;
-            replies_changed_.notify_all();
+          if (it != waiters_.end()) {
+            auto& w = it->second;
+            if (h.type == w.type) {
+              if (h.type == RGFX_EVT_PIPELINE_REFLECTION && (taken_ & RGFX_FEATURE_PIPELINE_KEYS))
+                shared_pipeline_answers_.learn(bytes.data(), h.size);
+              w.reply = std::move(bytes);
+              w.done = true;
+              replies_changed_.notify_all();
+            } else if (h.type == RGFX_EVT_PIPELINE_REFLECTION && w.seeds_left && !w.done) {
+              shared_pipeline_answers_.seed(bytes.data(), h.size, w.seed_order++);
+              w.seeds_left--;
+            }
+          } else if (h.type == RGFX_EVT_PIPELINE_REFLECTION && (taken_ & RGFX_FEATURE_PIPELINE_KEYS)) {
+            bool refused = false;
+            uint8_t key[SharedPipelines::kKeyBytes];
+            if (deferred_pipeline_answers_.answer(h, bytes.data() + sizeof h, h.size - sizeof h,
+                                                   &refused, key)) {
+              shared_pipeline_answers_.answered(bytes.data(), h.size, refused ? key : nullptr);
+              replies_changed_.notify_all();
+            }
           }
         }
         arm_control();
@@ -1016,7 +1070,7 @@ class Host {
   // posted all the same).
   template <typename Gone>
   int32_t post(std::vector<uint8_t> message, uint32_t reply_type, std::vector<uint8_t>* reply,
-               uint64_t* out_seqno, Gone gone) {
+               uint64_t* out_seqno, Gone gone, uint64_t* deferred_seqno = nullptr) {
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t seqno;
     {
@@ -1045,8 +1099,16 @@ class Host {
       produced_ += message.size();
       if (reply_type != 0) {
         std::lock_guard<std::mutex> hold(lock_);
-        waiters_[seqno] = Waiter{reply_type, {}, false, h.type};
+        Waiter waiter{reply_type, {}, false, h.type};
+        if (h.type == RGFX_CMD_PIPELINE_ANSWERS) {
+          RgfxPipelineAnswersQuery query;
+          memcpy(&query, message.data(), sizeof query);
+          waiter.seed_order = query.first;
+          waiter.seeds_left = query.most;
+        }
+        waiters_.emplace(seqno, std::move(waiter));
       }
+      if (deferred_seqno) __atomic_store_n(deferred_seqno, seqno, __ATOMIC_RELEASE);
       store64(ring0_submit() + kProducer, produced_);
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
       if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
@@ -1277,6 +1339,7 @@ class Host {
     if (status != RGFX_STATUS_OK)
       say("context %u: its close was answered %u", c.context, status);
     std::lock_guard<std::mutex> hold(lock_);
+    if (taken_ & RGFX_FEATURE_PIPELINE_KEYS) deferred_pipeline_answers_.drop(c.context);
     rgfxIdChunksHand(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c, nullptr);
     blocks.swap(c.blocks);
     for (const auto& [offset, bytes] : blocks) give_block(offset, bytes);
@@ -1400,6 +1463,12 @@ class Host {
       all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
       c.refusal_cache_hits = 0;
     }
+    if (c.deferred_pipeline_posts || c.shared_pipeline_posts || c.shared_pipeline_fallbacks) {
+      all += "; pipeline answers shared " + std::to_string(c.shared_pipeline_posts) +
+             ", local " + std::to_string(c.deferred_pipeline_posts) +
+             ", shared fallback " + std::to_string(c.shared_pipeline_fallbacks);
+      c.deferred_pipeline_posts = c.shared_pipeline_posts = c.shared_pipeline_fallbacks = 0;
+    }
     if (!all.empty() && !asleep.empty()) all += ";";
     all += asleep;
     say("calls: %s: %llu in %.2f s, %.1f ms here;%s", c.name.c_str(), (unsigned long long)count,
@@ -1426,6 +1495,8 @@ class Host {
         out[0] = word;
         out[1] = kRgfxKextFeatureZeroedBlocks | kRgfxKextFeatureContextSpan | batch_features_ |
                  (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0);
+        if (taken_ & RGFX_FEATURE_PIPELINE_KEYS)
+          out[1] |= kRgfxKextFeatureDeferredAnswers | kRgfxKextFeatureSharedPipelines;
         out[2] = kRgfxSelectorMap;
         return kIOReturnSuccess;
       case kRgfxAccelMethodDeviceInfo: {
@@ -1622,9 +1693,34 @@ class Host {
         if (n_in != 1) return kIOReturnBadArgument;
         destroy_queue_if_tracked(c, in[0]);
         return kIOReturnSuccess;
+      case kRgfxAccelMethodTakeAnswers: {
+        if (!(taken_ & RGFX_FEATURE_PIPELINE_KEYS)) return kIOReturnUnsupported;
+        if (n_in != 1 || n_out != 1 || rq.struct_in_size || rq.struct_out_max < kLifecycleReplyMax)
+          return kIOReturnBadArgument;
+        std::unique_lock<std::mutex> hold(lock_);
+        if (!c.has_context) return kIOReturnNotOpen;
+        while (in[0] && deferred_pipeline_answers_.state(c.context, in[0]) == DeferredAnswers::kWaiting) {
+          replies_changed_.wait_for(hold, std::chrono::milliseconds(200));
+          hold.unlock();
+          if (gone()) return kIOReturnAborted;
+          hold.lock();
+        }
+        struct_out.resize(std::min<uint64_t>(rq.struct_out_max, gpulink::kStructMax));
+        uint32_t count = 0;
+        struct_out.resize(deferred_pipeline_answers_.take(c.context, struct_out.data(), struct_out.size(), &count));
+        out[0] = count;
+        return kIOReturnSuccess;
+      }
       case kRgfxAccelMethodSubmit: {
-        // No flag: the deferred, shared and answered posts are features this kext's word lacks.
-        if (n_in > 1 || (n_in == 1 && in[0] != 0) || n_out != 1) return kIOReturnBadArgument;
+        const uint64_t flags = n_in ? in[0] : 0;
+        const bool shared = flags == kRgfxSubmitShared;
+        const bool deferred = flags == kRgfxSubmitDeferred;
+        if (flags && (!(taken_ & RGFX_FEATURE_PIPELINE_KEYS) || (!shared && !deferred)))
+          return kIOReturnBadArgument;
+        if (shared ? n_in != 1 + kRgfxSubmitKeyWords || n_out != 2 : n_in > 1 || n_out != 1)
+          return kIOReturnBadArgument;
+        if (flags && rq.struct_out_max < sizeof(RgfxPipelineReflection)) return kIOReturnBadArgument;
+        if (shared) out[1] = 0;  // A full deferred table or a cache miss uses the normal reply.
         const uint64_t size = rq.struct_in_size;
         if (size < sizeof(RgfxMsgHeader) + sizeof(uint64_t) || size % 8 || size > kLifecycleMessageMax)
           return kIOReturnBadArgument;
@@ -1635,6 +1731,8 @@ class Host {
         // Creates and destroys of the client's own objects only.
         if (!c.has_context || !rgfxSubmitAdmitted(type) || (obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) != c.context)
           return kIOReturnBadArgument;
+        const bool pipeline = rgfxSubmitIsPipelineCreate(type);
+        if (flags && !pipeline) return kIOReturnBadArgument;
         // A destroy of one of the client's queues goes the way QueueDestroy does.
         if (rgfxSubmitRoutesQueueDestroy(type) && destroy_queue_if_tracked(c, obj_id)) {
           out[0] = 0;
@@ -1667,8 +1765,7 @@ class Host {
         // again. Entries expire after kRefusalCacheTtl so a transient refusal (e.g. sampler
         // index exhaustion) can recover once capacity returns.
         uint64_t refusal_key = 0;
-        if (rgfxSubmitIsPipelineCreate(type) &&
-            pipeline_refusal_key(type, struct_in, size, &refusal_key)) {
+        if (pipeline && pipeline_refusal_key(type, struct_in, size, &refusal_key)) {
           std::vector<uint8_t> cached;
           {
             std::lock_guard<std::mutex> hold(lock_);
@@ -1699,9 +1796,37 @@ class Host {
             return kIOReturnSuccess;
           }
         }
+        if (flags) {
+          // A deferred post may outlive this call. Keep requests borrowing a block synchronous.
+          uint8_t key[SharedPipelines::kKeyBytes];
+          static_assert(sizeof key == kRgfxSubmitKeyWords * sizeof(uint64_t));
+          if (shared) memcpy(key, in + 1, sizeof key);
+          RgfxPipelineReflection kept = {};
+          int slot = -1;
+          {
+            std::lock_guard<std::mutex> hold(lock_);
+            if (span_count == 0 && (!shared || shared_pipeline_answers_.find(key, 0, obj_id, &kept)))
+              slot = deferred_pipeline_answers_.reserve(c.context, shared ? key : nullptr);
+            if (g_verbose) {
+              if (shared && slot >= 0) c.shared_pipeline_posts++;
+              else if (shared) c.shared_pipeline_fallbacks++;
+              else if (slot >= 0) c.deferred_pipeline_posts++;
+            }
+          }
+          if (slot >= 0) {
+            post(std::vector<uint8_t>(struct_in, struct_in + size), 0, nullptr, &out[0], gone,
+                 deferred_pipeline_answers_.seqnoOf(slot));
+            if (shared) {
+              kept.header.seqno = out[0];
+              struct_out = bytes_of(kept);
+              out[1] = 1;
+            }
+            return kIOReturnSuccess;
+          }
+        }
         // The answers the client waits for (the kext's submitMethod).
         uint32_t reply_type = 0;
-        if (rgfxSubmitIsPipelineCreate(type))
+        if (pipeline)
           reply_type = RGFX_EVT_PIPELINE_REFLECTION;
         else if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN)
           reply_type = RGFX_EVT_SIZE_AND_ALIGN;
@@ -2943,6 +3068,12 @@ class Host {
     return kIOReturnSuccess;
   }
 
+  static uint64_t steady_ns() {
+    timespec ts = {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+  }
+
   // A swap's surface to the screen: the device draws its own picture of the IOSurface into
   // the window (the image reader's), whose images go to the app. The device answers once it
   // shows it, which nothing here waits for; a surface it refused (it holds no texture of it:
@@ -2964,6 +3095,7 @@ class Host {
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
+    const uint64_t entered = g_frame_samples ? steady_ns() : 0;
     const uint64_t seqno = post_present(surface);
     auto pending = copies_.emplace(seqno, false).first;
     display_out_->note_presented();
@@ -2976,11 +3108,15 @@ class Host {
           (unsigned long long)presents_not_drawn_.load());
     copies_.erase(pending);
     hold.unlock();
-    if (drawn && since_ns && period_ns && g_frame_hint) {
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-      if (now > since_ns) frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
+    if (drawn && since_ns && period_ns && (g_frame_hint || g_frame_samples)) {
+      const uint64_t now = steady_ns();
+      if (now > since_ns && g_frame_hint)
+        frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
+      if (g_frame_samples && entered >= since_ns)
+        say("frame sample: surface=%u period_us=%llu before_present_us=%llu draw_us=%llu total_us=%llu",
+            surface, (unsigned long long)(period_ns / 1000),
+            (unsigned long long)((entered - since_ns) / 1000), (unsigned long long)((now - entered) / 1000),
+            (unsigned long long)((now - since_ns) / 1000));
     }
     return kIOReturnSuccess;
   }
@@ -3110,10 +3246,12 @@ class Host {
   uint64_t seqno_ = 0;
 
   std::mutex lock_;  // all below, and every Client
-  std::condition_variable replies_changed_;  // waiters_
+  std::condition_variable replies_changed_;  // waiters_ and deferred_pipeline_answers_
   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
   std::condition_variable events_changed_;   // events_ (display_wait)
   std::map<uint64_t, Waiter> waiters_;
+  SharedPipelines shared_pipeline_answers_;
+  DeferredAnswers deferred_pipeline_answers_;
   // Pipeline creates the device refused, by pipeline_refusal_key below: the reflection reply
   // bytes plus insertion time, replayed with a fresh seqno and current obj_id until
   // kRefusalCacheTtl elapses (so transient refusals such as sampler-index exhaustion recover).
@@ -3155,7 +3293,7 @@ class Host {
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  FrameHint frame_hint_{say, g_frame_hint};
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
   std::map<uint64_t, bool> copies_;  // one entry per caller waiting for its own draw
@@ -3247,12 +3385,19 @@ int main(int argc, char** argv) {
   exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
+  bool require_display = false;
   const char* driver = nullptr;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
     if (!strcmp(argv[arg], "-v")) {
       g_verbose = true;
+    } else if (!strcmp(argv[arg], "--shared-pipeline-answers")) {
+      g_shared_pipeline_answers = true;
+    } else if (!strcmp(argv[arg], "--frame-samples")) {
+      g_frame_samples = true;
+    } else if (!strcmp(argv[arg], "--require-display")) {
+      require_display = true;
     } else if (!strcmp(argv[arg], "--display") && arg + 1 < argc) {
       relay = argv[++arg];
     } else if (!strcmp(argv[arg], "--mode") && arg + 1 < argc &&
@@ -3298,6 +3443,9 @@ int main(int argc, char** argv) {
             "                   it sets, with the draws made with it, its scissors and its fragment\n"
             "                   textures; every texture with the low bits of its object\n"
             "  --env NAME=VALUE the environment variable, set before the library is loaded\n"
+            "  --shared-pipeline-answers  reuse pipeline reflections while the device creates pipelines\n"
+            "  --frame-samples  report swap-to-present and host draw times\n"
+            "  --require-display  exit if the display cannot start\n"
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
             "  --no-frame-hint  no performance hint session of this process's threads, which each frame's\n"
             "                   time from its swap to the window's picture is reported to (frame_hint.hpp)\n"
@@ -3340,6 +3488,7 @@ int main(int argc, char** argv) {
   static Host host;
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+  if (require_display && !relay) return 1;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {

@@ -32,7 +32,7 @@ import java.util.zip.ZipFile;
 final class Gpu {
     private static final String TAG = "iDroid";
     /** The host's socket, in the abstract namespace: this app's processes alone may connect. */
-    private static final String SOCKET = "@dev.idroid.panel.gpu";
+    private static final String SOCKET = "@dev.armguest.mali.gpu";
     /** The Metal bundle: the phone's, the watch's, and macOS's (Contents/MacOS layout). */
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     private static final String WATCH_BUNDLE = "assets/gpu-watch/reims-graphics.bundle/";
@@ -53,6 +53,39 @@ final class Gpu {
     private static final String SHIM = "libidroid_vulkan.so";
     /** Beside the root: the driver the last host that took a device had, "turnip" or "system". */
     private static final String DRIVER = "gpu-driver";
+    private static final String PREFS = "graphics";
+    private static final String COMPOSITOR = "try-gpu-compositor";
+    private static final String REFRESH = "trial-refresh-hz";
+    private static final String DIAGNOSTICS = "trial-diagnostics";
+
+    private static android.content.SharedPreferences phoneGraphics(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static boolean reducedCompositor(Context c) {
+        return phoneGraphics(c).getBoolean(COMPOSITOR, true);
+    }
+
+    static void setReducedCompositor(Context c, boolean on) {
+        phoneGraphics(c).edit().putBoolean(COMPOSITOR, on).apply();
+    }
+
+    static int phoneRefresh(Context c) {
+        int saved = phoneGraphics(c).getInt(REFRESH, 60);
+        return saved == 30 || saved == 45 || saved == 60 || saved == 90 || saved == 120 ? saved : 60;
+    }
+
+    static void setPhoneRefresh(Context c, int hz) {
+        phoneGraphics(c).edit().putInt(REFRESH, hz).apply();
+    }
+
+    static boolean frameDiagnostics(Context c) {
+        return phoneGraphics(c).getBoolean(DIAGNOSTICS, false);
+    }
+
+    static void setFrameDiagnostics(Context c, boolean on) {
+        phoneGraphics(c).edit().putBoolean(DIAGNOSTICS, on).apply();
+    }
 
     enum TurnipMode {
         SAFE(R.string.settings_turnip_safe, "TU_DEBUG=noubwc"),
@@ -85,11 +118,9 @@ final class Gpu {
      * where there is no host to start (a package built without it, a file `no-gpu` beside
      * the root, a GPU the library does not take): iOS then draws on the CPU. The driver the
      * last boot's host had is tried first, then the other, where the package carries Turnip.
-     * A watch's system asks less of a GPU than a phone's: where no driver's device is over
-     * metal2vulkan's floor, its host is tried once more under the small floor (floor.rs,
-     * `small`: ARM's Mali-G78 is over that one), and then draws for the apps alone, the window
-     * server compositing on the CPU (`--gpu-not backboardd`; the translator refuses the
-     * two-plane blends it composites with).
+     * Phones and watches can also try the small floor when no driver reaches the full floor.
+     * On phones try a hardware compositor first when enabled, then keep the GPU for apps
+     * with the window server compositing on the CPU.
      */
     static List<String> start(Context c, File home, PhoneDisplay display) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
@@ -107,11 +138,17 @@ final class Gpu {
                 if (!hasMacBundle) return Collections.emptyList();
             }
             log.delete();
-            boolean watch = Device.current(c) == Device.WATCH;
+            boolean watch = device == Device.WATCH;
+            boolean phone = device == Device.PHONE;
+            boolean tryDisplay = phone && reducedCompositor(c);
+            int passes = tryDisplay ? 3 : (phone || watch ? 2 : 1);
+            List<Boolean> driverOrder = drivers(c, home);
             boolean stuck = false;
-            for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, home)) {
-                boolean small = pass == 1;
+            for (int pass = 0; pass < passes && !stuck; pass++)
+            for (boolean turnip : driverOrder) {
+                boolean small = pass != 0;
+                boolean displayTrial = tryDisplay && pass == 1;
+                boolean appsOnly = small && !displayTrial;
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
@@ -121,7 +158,18 @@ final class Gpu {
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                if (flags.isEmpty()) {
+                    if (!phone || frameDiagnostics(c)) cmd.add("-v");
+                    if (phone) {
+                        Collections.addAll(cmd, "--env", "M2V_IDLE_CACHE_CHECKPOINTS=1");
+                        if (phoneGraphics(c).getBoolean("trial-pipeline-answers", true))
+                            cmd.add("--shared-pipeline-answers");
+                        if (frameDiagnostics(c))
+                            Collections.addAll(cmd, "--frame-samples",
+                                    "--env", "REIMS_VGPU_FIRST_USE_TIMING=1",
+                                    "--env", "M2V_CACHE_TIMING=1");
+                    }
+                } else cmd.addAll(flags);
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the
                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
@@ -135,16 +183,18 @@ final class Gpu {
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
+                if (!appsOnly || watch) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+                if (displayTrial) cmd.add("--require-display");
+                cmd.add(SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
-                            + (small ? ", for the apps alone" : "") + ")");
+                            + (displayTrial ? ", GPU display trial" : appsOnly ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
-                    List<String> o = options(c, home);
-                    if (small) Collections.addAll(o, "--gpu-not", "backboardd");
+                    List<String> o = options(c, home, appsOnly);
+                    if (appsOnly) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 boolean ended = end(p);
@@ -176,10 +226,13 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
-            boolean watch = Device.current(c) == Device.WATCH;
+            Device device = Device.current(c);
+            boolean watch = device == Device.WATCH;
+            boolean phone = device == Device.PHONE;
+            List<Boolean> driverOrder = drivers(c, null);
             boolean stuck = false;
-            for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, null)) {
+            for (int pass = 0; pass < (watch || phone ? 2 : 1) && !stuck; pass++)
+            for (boolean turnip : driverOrder) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
@@ -351,7 +404,7 @@ final class Gpu {
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
-    private static List<String> options(Context c, File home) {
+    private static List<String> options(Context c, File home, boolean appsOnly) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
@@ -383,6 +436,10 @@ final class Gpu {
         // is on, and lets them back to the guest's rate when saver goes off. While
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         float allowed = allowedRate(c, false);
+        if (Device.current(c) == Device.PHONE) {
+            int cap = appsOnly ? 30 : phoneRefresh(c);
+            allowed = allowed >= 10 ? Math.min(allowed, cap) : cap;
+        }
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }

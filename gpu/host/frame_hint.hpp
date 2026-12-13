@@ -45,7 +45,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 class FrameHint {
@@ -74,13 +76,29 @@ class FrameHint {
   };
 
   // `say` writes a line of the host's log.
-  explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) { defaults(); }
+  explicit FrameHint(void (*say)(const char* fmt, ...), bool enabled = true) : say_(say) {
+    defaults();
+    if (enabled) worker_ = std::thread([this] { work(); });
+  }
 
   // A test's: the service and the process as `seams` gives them, with `manager` its own.
-  FrameHint(void (*say)(const char* fmt, ...), const Seams& seams, void* manager)
+  FrameHint(void (*say)(const char* fmt, ...), const Seams& seams, void* manager, bool async = false)
       : say_(say), seams_(seams), manager_(manager) {
     defaults();
     loaded_ = true;
+    if (async) worker_ = std::thread([this] { work(); });
+  }
+
+  ~FrameHint() {
+    if (worker_.joinable()) {
+      {
+        std::lock_guard<std::mutex> hold(lock_);
+        stopping_ = true;
+      }
+      ready_.notify_one();
+      worker_.join();
+    }
+    if (session_) seams_.close(session_);
   }
 
   // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
@@ -88,23 +106,57 @@ class FrameHint {
   // that stood still, not a frame).
   void report(int64_t actual_ns, int64_t period_ns) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
-    std::lock_guard<std::mutex> hold(lock_);
-    if (!load()) return;
-    const int64_t now = seams_.now();
-    if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now);
-    if (!session_) return;
-    const int64_t effective_target = (period_ns * 3) / 4;
-    if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
-      target_ns_ = effective_target;
-    int64_t reported_ns = actual_ns;
-    if (last_report_at_ >= 0 && now - last_report_at_ > kIdleGapNs)
-      reported_ns = std::max(actual_ns, effective_target * 2);
-    last_report_at_ = now;
-    seams_.report(session_, reported_ns);
-    note(now, actual_ns);
+    const Sample sample{actual_ns, period_ns, seams_.self()};
+    if (!worker_.joinable()) {
+      process(sample, 0);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      pending_ = sample;
+    }
+    ready_.notify_one();
   }
 
  private:
+  struct Sample {
+    int64_t actual_ns = 0;
+    int64_t period_ns = 0;
+    int32_t tid = 0;
+  };
+
+  // Keep the latest duration while Android's hint service is busy. Its IPC and thread
+  // discovery run here, without delaying the reply to the guest's present.
+  void work() {
+    const int32_t tid = seams_.self();
+    std::unique_lock<std::mutex> hold(lock_);
+    for (;;) {
+      ready_.wait(hold, [this] { return stopping_ || pending_.actual_ns > 0; });
+      if (stopping_) return;
+      const auto sample = pending_;
+      pending_ = {};
+      hold.unlock();
+      process(sample, tid);
+      hold.lock();
+    }
+  }
+
+  void process(const Sample& sample, int32_t worker_tid) {
+    if (!load()) return;
+    const int64_t now = seams_.now();
+    if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now, sample.tid, worker_tid);
+    if (!session_) return;
+    const int64_t effective_target = (sample.period_ns * 3) / 4;
+    if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
+      target_ns_ = effective_target;
+    int64_t reported_ns = sample.actual_ns;
+    if (last_report_at_ >= 0 && now - last_report_at_ > kIdleGapNs)
+      reported_ns = std::max(sample.actual_ns, effective_target * 2);
+    last_report_at_ = now;
+    seams_.report(session_, reported_ns);
+    note(now, sample.actual_ns);
+  }
+
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
   static constexpr int64_t kIdleGapNs = 250000000;
@@ -187,12 +239,11 @@ class FrameHint {
 
   // Rank threads only on fallback. Within each group keep current members ahead of new
   // arrivals, so a new host thread can replace a library worker without displacing a peer.
-  std::vector<int32_t> preferred() const {
+  std::vector<int32_t> preferred(int32_t present_tid) const {
     std::vector<int32_t> held_host, fresh_host, held_library, fresh_library;
     std::vector<int32_t> chosen;
-    const int32_t self = seams_.self();
     for (int32_t tid : all_) {
-      if (tid == self) {
+      if (tid == present_tid) {
         chosen.push_back(tid);
         continue;
       }
@@ -222,9 +273,10 @@ class FrameHint {
     return true;
   }
 
-  void update_threads(int64_t now) {
+  void update_threads(int64_t now, int32_t present_tid, int32_t worker_tid) {
     threads_at_ = now;
     auto all = seams_.threads();
+    all.erase(std::remove(all.begin(), all.end(), worker_tid), all.end());
     if (all.empty() || all == all_) return;
     all_ = std::move(all);
     if (session_ && all_ == tids_) return;
@@ -237,7 +289,7 @@ class FrameHint {
     if (try_threads(all_, n)) return;
     if (n > 1) {
       const size_t cap = platform_limit();
-      const auto ranked = preferred();
+      const auto ranked = preferred(present_tid);
       while (n > 1) {
         n = cap && cap < n ? cap : (n + 1) / 2;
         if (try_threads(ranked, n)) return;
@@ -270,7 +322,10 @@ class FrameHint {
   }
 
   void (*say_)(const char* fmt, ...);
-  std::mutex lock_;  // all below
+  std::mutex lock_;  // the sample mailbox
+  std::condition_variable ready_;
+  Sample pending_;
+  bool stopping_ = false;
   Seams seams_;
   bool loaded_ = false, refused_ = false;
   void* manager_ = nullptr;
@@ -282,4 +337,5 @@ class FrameHint {
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;
+  std::thread worker_;
 };

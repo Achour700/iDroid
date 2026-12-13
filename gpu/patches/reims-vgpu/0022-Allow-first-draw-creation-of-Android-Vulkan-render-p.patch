@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:11:57 +0100
+Subject: [PATCH] Allow first-draw creation of Android Vulkan render pipelines
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+(cherry picked from commit b9131aa40fdfbe6ddf795099a7e2aff43956fcf3)
+Signed-off-by: Codex <codex@openai.com>
+---
+ .../reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index df0cd48f8f85b1850c40ee9c0bd6e5496b201435..33728cd1ba377e492ee4835790eb2cabaafc9de8 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -633,6 +633,15 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
+     /// the make (rt's `Metrics::first_use_unfinished_waits`), failing as a draw rt refuses where
+     /// that make fails too.
+     fn finish(&self) -> Result<(), String> {
++        #[cfg(target_os = "android")]
++        {
++            static DEFER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++            if *DEFER.get_or_init(|| std::env::var_os("REIMS_VGPU_DEFER_RENDER").is_some()) {
++                // Reflection and validation already ran. The first draw makes the Vulkan
++                // variant it actually needs, as it does for a non-default draw variant.
++                return Ok(());
++            }
++        }
+         super::pipeline::finished(self.rt.finish_pipeline())
+     }
+ }

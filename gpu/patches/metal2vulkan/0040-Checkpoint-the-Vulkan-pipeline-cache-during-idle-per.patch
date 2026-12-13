@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 12 Dec 2026 11:13:47 +0100
+Subject: [PATCH] Checkpoint the Vulkan pipeline cache during idle periods
+
+Upstream-Status: Pending
+Signed-off-by: Codex <codex@openai.com>
+(cherry picked from commit 2d8ecea0a5ae9c11de6ad937ccaafc7f8df9d19d)
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/metal2vulkan-runtime/src/cache.rs  | 58 ++++++++++++++++++++---
+ crates/metal2vulkan-runtime/src/device.rs | 11 +++++
+ crates/metal2vulkan-runtime/src/reaper.rs |  4 +-
+ 3 files changed, 64 insertions(+), 9 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index eed0ffb7c5daf757e46807ebfc7dc5081d6e83d8..947e0d20362e506948406770f6fdeb9026e61eea 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -172,6 +172,7 @@ pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
+ /// How long pipeline creation stays quiet, no creation running and none ending, before the
+ /// reaper looks at the cache: 20 ms, in nanoseconds of [`host_time`].
+ const QUIET_NANOS: u64 = 20_000_000;
++const CHECKPOINT_NANOS: u64 = 30_000_000_000;
+ /// How much the pipeline cache's size grows, in quarters of its size at the last write, before a
+ /// look writes it again: 1, a quarter. Doubling (4) kept writes fewest, but a host that is killed
+ /// rather than quiesced then lost up to half of what it compiled, every boot, which on a driver
+@@ -1073,6 +1074,10 @@ pub(crate) struct Caches {
+     created: AtomicU64,
+     /// Set by a creation's end, cleared by the reaper's look at the cache.
+     grown: AtomicBool,
++    checkpoints: bool,
++    checkpoint_dirty: AtomicBool,
++    checkpoint_requested: AtomicBool,
++    checkpoint_at: AtomicU64,
+     /// [`PIPELINE_CACHE_BOUND`], lower in a test.
+     bound: AtomicU64,
+     /// The lowerings, refusals and records waiting for the reaper to write them.
+@@ -1395,6 +1400,10 @@ impl Caches {
+             creating: AtomicUsize::new(0),
+             created: AtomicU64::new(0),
+             grown: AtomicBool::new(false),
++            checkpoints: dir.is_some() && std::env::var_os("M2V_IDLE_CACHE_CHECKPOINTS").is_some(),
++            checkpoint_dirty: AtomicBool::new(false),
++            checkpoint_requested: AtomicBool::new(false),
++            checkpoint_at: AtomicU64::new(host_time()),
+             bound: AtomicU64::new(PIPELINE_CACHE_BOUND),
+             pending: Mutex::new(Pending::new(PENDING_BYTES)),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -1740,15 +1749,37 @@ impl Caches {
+     /// When the reaper is to look at the cache ([`Caches::look`]), at `now` in nanoseconds of
+     /// [`host_time`]: none where no creation ended since its last look; else once creation has
+     /// been quiet, no creation running and none ending, for [`QUIET_NANOS`], zero once it has.
+-    pub(crate) fn look_in(&self, now: u64) -> Option<Duration> {
+-        if !self.grown.load(SeqCst) {
+-            return None;
++    pub(crate) fn request_checkpoint(&self) -> bool {
++        if !self.checkpoints { return false; }
++        self.checkpoint_requested.store(true, SeqCst);
++        true
++    }
++
++    fn checkpoint_due_in(&self, now: u64) -> Option<u64> {
++        if self.checkpoint_requested.load(SeqCst) {
++            Some(0)
++        } else if self.checkpoint_dirty.load(Relaxed) {
++            let due = self.checkpoint_at.load(Relaxed).saturating_add(CHECKPOINT_NANOS);
++            Some(due.saturating_sub(now))
++        } else {
++            None
+         }
++    }
++
++    pub(crate) fn look_in(&self, now: u64, idle: bool) -> Option<Duration> {
++        let growth = self.grown.load(SeqCst);
++        let checkpoint = self.checkpoint_due_in(now);
++        if !growth && checkpoint.is_none() { return None; }
+         if self.creating.load(SeqCst) > 0 {
+             return Some(Duration::from_nanos(QUIET_NANOS));
+         }
+         let quiet = self.created.load(Relaxed).saturating_add(QUIET_NANOS);
+-        Some(Duration::from_nanos(quiet.saturating_sub(now)))
++        let delay = quiet.saturating_sub(now);
++        Some(Duration::from_nanos(if growth { delay } else if idle {
++            delay.max(checkpoint.unwrap_or(0))
++        } else {
++            delay.max(checkpoint.unwrap_or(0)).max(100_000_000)
++        }))
+     }
+ 
+     /// [`Caches::creations`] held shared, for a creation: at once where no look holds it, else
+@@ -1787,7 +1818,7 @@ impl Caches {
+     /// # Safety
+     ///
+     /// `device` is the device of the caches.
+-    pub(crate) unsafe fn look(&self, device: &ash::Device, counters: &Counters) {
++    pub(crate) unsafe fn look(&self, device: &ash::Device, counters: &Counters, idle: bool) {
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         self.look_hold.pass();
+         let Some(alone) = self.alone() else {
+@@ -1795,10 +1826,16 @@ impl Caches {
+             return;
+         };
+         self.grown.store(false, SeqCst);
++        let now = host_time();
++        let checkpoint = idle && self.checkpoint_due_in(now) == Some(0);
++        if checkpoint {
++            self.checkpoint_requested.swap(false, SeqCst);
++            self.checkpoint_at.store(now, Relaxed);
++        }
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         self.held_alone(true);
+         // SAFETY: the caller's contract; no creation runs while `alone` is held.
+-        let write = unsafe { self.look_alone(device, counters) };
++        let write = unsafe { self.look_alone(device, counters, checkpoint) };
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         self.held_alone(false);
+         drop(alone);
+@@ -1823,6 +1860,7 @@ impl Caches {
+         &self,
+         device: &ash::Device,
+         counters: &Counters,
++        checkpoint: bool,
+     ) -> Option<(&Path, Vec<u8>, u64)> {
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         self.alone_hold.pass();
+@@ -1831,6 +1869,7 @@ impl Caches {
+         let size = unsafe { data_size(device, current.0) };
+         counters.set(Gauge::PipelineCacheBytes, size);
+         if size > self.bound.load(Relaxed) {
++            self.checkpoint_dirty.store(false, Relaxed);
+             // SAFETY: no data.
+             let fresh = unsafe { make_cache(device, &[]) }?;
+             // SAFETY: the cache is the device's.
+@@ -1845,11 +1884,14 @@ impl Caches {
+             return None;
+         }
+         let written = lock(&self.pipelines).written;
++        if self.checkpoints {
++            self.checkpoint_dirty.store(size > written, Relaxed);
++        }
+         let path = self
+             .blob_to_write()
+             .filter(|_| {
+                 size > written
+-                    && size >= written.saturating_add(written / 4 * WRITE_GROWTH_QUARTERS)
++                    && (checkpoint || size >= written.saturating_add(written / 4 * WRITE_GROWTH_QUARTERS))
+             })?;
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         counters.read_cache_data();
+@@ -1899,6 +1941,8 @@ impl Caches {
+             }
+             counters.cache_written(24 + len);
+             lock(&self.pipelines).written = size;
++            self.checkpoint_dirty.store(false, Relaxed);
++            self.checkpoint_at.store(host_time(), Relaxed);
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             self.writes
+                 .fetch_add(1, std::sync::atomic::Ordering::Release);
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 283413eea289e8967ae24e2a23bdd94c8109bde6..d4e33469d80b67fcb2139f1af07b15879165105e 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -1404,6 +1404,17 @@ impl Device {
+         }
+     }
+ 
++    /// Ask the reaper to checkpoint the Vulkan pipeline cache when the device is idle.
++    /// Returns false when idle checkpoints were disabled or the device was closed.
++    pub fn request_pipeline_cache_checkpoint(&self) -> bool {
++        let core = &self.shared.core;
++        if core.closed() || !core.caches.request_checkpoint() {
++            return false;
++        }
++        core.reaper.poke();
++        true
++    }
++
+     /// No Metal counterpart: takes a block of `class` memory of `len` bytes rounded up to 64 KiB
+     /// (to the device's `bufferImageGranularity` where that is larger), for the consumer to place
+     /// buffers in: a handle ([`Block`]) whose last drop gives it back. A block is a range of one
+diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
+index c4d9ea70a0e741dade1cb02a7a3a3fe0f59643c2..2b60d72c51441a15e60abaa53833dc7d1aa77fab 100644
+--- a/crates/metal2vulkan-runtime/src/reaper.rs
++++ b/crates/metal2vulkan-runtime/src/reaper.rs
+@@ -427,7 +427,7 @@ pub(crate) fn run(core: Arc<Core>) {
+                 }
+                 // A creation that ends after this read sets its mark and then pokes under the
+                 // lock, which this thread holds until it waits.
+-                state = match core.caches.look_in(host_time()) {
++                state = match core.caches.look_in(host_time(), core.pool.in_flight() == 0) {
+                     Some(due) if due.is_zero() => break Next::Look,
+                     Some(due) => match reaper.changed.wait_timeout(state, due) {
+                         Ok((state, _)) => state,
+@@ -452,7 +452,7 @@ pub(crate) fn run(core: Arc<Core>) {
+             }
+             Next::Job(Job::Teardown(teardown)) => teardown(&core),
+             // SAFETY: the caches are the core's device's.
+-            Next::Look => unsafe { core.caches.look(&core.device, &core.counters) },
++            Next::Look => unsafe { core.caches.look(&core.device, &core.counters, core.pool.in_flight() == 0) },
+             Next::Write(file, bytes) => core.caches.write_kept(&file, &bytes, &core.counters),
+             Next::End(until) => {
+                 // SAFETY: the caches are the core's device's.
