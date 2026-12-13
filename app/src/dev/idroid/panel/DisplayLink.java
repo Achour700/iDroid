@@ -49,6 +49,14 @@ final class DisplayLink {
         return LOADED ? frameCount() : 0;
     }
 
+    static synchronized void trackFrameTiming(PanelView view, boolean track) {
+        if (view == owner) trackFrameTimingNative(track);
+    }
+
+    static void frameTiming(long[] sample, int offset) {
+        if (LOADED) frameTimingNative(sample, offset);
+    }
+
     /**
      * The size of the picture the host's frames carry, as the last one said it: width in the
      * high half of the long, height in the low, 0 where none has come. Under hardware rendering
@@ -79,6 +87,10 @@ final class DisplayLink {
     private static native void setAlpha(float alpha);
 
     private static native long frameCount();
+
+    private static native void trackFrameTimingNative(boolean track);
+
+    private static native void frameTimingNative(long[] sample, int offset);
 
     private static native long frameSizeNative();
 

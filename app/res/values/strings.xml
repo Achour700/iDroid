@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mali_refresh">Guest refresh rate limit</string>
+    <string name="mali_hz">%1$d Hz</string>
+    <string name="mali_compositor">Hardware compositor trial</string>
+    <string name="mali_compositor_detail">Use the GPU for the iOS interface on devices with reduced Vulkan capabilities.</string>
+    <string name="frame_overlay_setting">FPS and frame time overlay</string>
+    <string name="frame_overlay_readout">%1$d FPS · %2$.1f ms</string>
+    <string name="frame_overlay_idle">%1$d FPS · — ms</string>
+    <string name="mali_diagnostics">Frame diagnostics</string>
+    <string name="mali_diagnostics_detail">Record frame and pipeline delays in shared logs after restarting iOS.</string>
     <!-- The panel, while iOS is not on it yet. -->
     <string name="status_first_boot">Starting iOS for the first time</string>
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>

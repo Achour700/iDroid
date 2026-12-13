@@ -203,6 +203,15 @@ public final class SettingsActivity extends Activity {
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
                     v -> chooseDisplay(prefs, display, false));
+            int refresh = Gpu.phoneRefresh(this);
+            row(screen, getString(R.string.mali_refresh), getString(R.string.mali_hz, refresh),
+                    v -> choosePhoneRefresh(refresh));
+            ui.switchRow(screen, getString(R.string.mali_compositor), getString(R.string.mali_compositor_detail),
+                    Gpu.reducedCompositor(this), (button, checked) -> Gpu.setReducedCompositor(this, checked));
+            ui.switchRow(screen, getString(R.string.frame_overlay_setting), null, FrameOverlay.enabled(this),
+                    (button, checked) -> FrameOverlay.setEnabled(this, checked));
+            ui.switchRow(screen, getString(R.string.mali_diagnostics), getString(R.string.mali_diagnostics_detail),
+                    Gpu.frameDiagnostics(this), (button, checked) -> Gpu.setFrameDiagnostics(this, checked));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
         }
@@ -283,6 +292,22 @@ public final class SettingsActivity extends Activity {
                     }, "switch device").start();
                 })
                 .show();
+    }
+
+    private void choosePhoneRefresh(int current) {
+        int[] rates = {30, 45, 60, 90, 120};
+        String[] labels = new String[rates.length];
+        int selected = -1;
+        for (int i = 0; i < rates.length; i++) {
+            labels[i] = getString(R.string.mali_hz, rates[i]);
+            if (rates[i] == current) selected = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle(R.string.mali_refresh)
+                .setSingleChoiceItems(labels, selected, (dialog, position) -> {
+                    Gpu.setPhoneRefresh(this, rates[position]);
+                    dialog.dismiss();
+                    render();
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {

@@ -333,7 +333,10 @@ final class CameraLink implements Closeable {
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
-                } catch (IOException | CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
+                } catch (IOException | CameraAccessException | IllegalStateException e) {
+                    Log.w("iDroidCamera", "Cannot start preview stream", e);
+                    disconnect(client.socket);
+                }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (current != client || closed) return;
@@ -360,6 +363,7 @@ final class CameraLink implements Closeable {
         ImageReader images = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3);
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private boolean sending;
+            private boolean sentFirstFrame;
 
             @Override public void onImageAvailable(ImageReader source) {
                 if (current != client || (source != reader && source != stillReader)) return;
@@ -381,8 +385,16 @@ final class CameraLink implements Closeable {
                 }
                 sending = true;
                 sender.post(() -> {
-                    try { out.write(frame); }
-                    catch (IOException e) { disconnect(client.socket); }
+                    try {
+                        out.write(frame);
+                        if (!sentFirstFrame) {
+                            sentFirstFrame = true;
+                            Log.i("iDroidCamera", tag == 0 ? "First preview frame sent" : "First still frame sent");
+                        }
+                    } catch (IOException e) {
+                        Log.w("iDroidCamera", "Capture stream write failed", e);
+                        disconnect(client.socket);
+                    }
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);

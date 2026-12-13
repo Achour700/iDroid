@@ -5,11 +5,13 @@ package dev.idroid.panel;
 import android.app.Activity;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -34,6 +36,7 @@ public final class MainActivity extends Activity {
     private float sentVolume = -1;   // what the phone last told iOS
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
+    private FrameOverlay frameOverlay;
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
     private boolean watch;
@@ -45,10 +48,24 @@ public final class MainActivity extends Activity {
     /** The watch's case around its panel, with the Digital Crown and the side button (WatchCase). */
     private WatchCase watchCase;
 
-    private android.view.View withWatchCase(PanelView panel) {
-        android.widget.FrameLayout all = new android.widget.FrameLayout(this);
+    private View withWatchCase(PanelView panel) {
+        FrameLayout all = new FrameLayout(this);
         all.addView(panel);
         all.addView(watchCase = new WatchCase(this, panel, () -> link));
+        return all;
+    }
+
+    private View panelContent() {
+        FrameLayout all = new FrameLayout(this);
+        all.addView(panel);
+        frameOverlay = new FrameOverlay(this, panel);
+        FrameLayout.LayoutParams overlay = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        float density = getResources().getDisplayMetrics().density;
+        overlay.topMargin = Math.round(density * 44);
+        overlay.setMarginEnd(Math.round(density * 12));
+        all.addView(frameOverlay, overlay);
         return all;
     }
 
@@ -99,7 +116,7 @@ public final class MainActivity extends Activity {
         else if (mac) setContentView(withMacControls(panel));
         else if (device == Device.PAD) setContentView(panel.withZoomButton());
         else {
-            setContentView(panel);
+            setContentView(panelContent());
             if (hasPip(this)) panel.onLayout(this::updatePip);
         }
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
@@ -379,12 +396,14 @@ public final class MainActivity extends Activity {
         if (panel == null) return;
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
+            if (frameOverlay != null) frameOverlay.stop();
             panel.cancelTouches();
             if (camera != null) { camera.close(); camera = null; }
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if (resumed) {
+                if (frameOverlay != null) frameOverlay.start();
                 openCameraLink();
                 applyImmersiveMode();
                 updatePip();
@@ -396,6 +415,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (frameOverlay != null && !isInPictureInPictureMode()) frameOverlay.start();
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -405,6 +425,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (frameOverlay != null) frameOverlay.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;
